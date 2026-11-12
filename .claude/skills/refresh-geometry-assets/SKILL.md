@@ -6,7 +6,8 @@ description: Rebuild the prebuilt routing graphs used to draw corridors along re
 # Refresh geometry assets (rail + road graphs)
 
 Corridor lines are routed on two graphs built from Overture Maps transportation segments.
-Extracting each one from Overture takes about 30 min, so they are built monthly (and whenever build-deploy finds R2's
+Extracting each one from Overture takes about 30 min (a full refresh, `src/assets.ts`, extracts all three in one scan of
+~40-45 min with `ensureOvertureExtracts`), so they are built monthly (and whenever build-deploy finds R2's
 `version.json` out of step with the code) and stored in R2.
 The bucket is `eurotrainbusmap-assets`:
 
@@ -80,6 +81,9 @@ pnpm assets -- --out ../../work/assets --work ../../work --only rail,road
 - Measured times are in `packages/etl/src/geometry/README.md`.
   - Rail: ~28 min to extract, ~1 min to build.
   - Road: ~28 min to extract (994 MB), ~4 min to build. Peak RSS ≈ 1.2 GB for the graph, 2–3 GB for DuckDB.
+  - All three in one scan (asset refresh): the remote read is shared, so ~1× instead of ~3× (one source file: 39 s
+    against 118 s). Each extract has exactly the rows of a separate scan, written in source order (file, row),
+    so unlike a separate remote scan, whose row order varies from run to run, it is deterministic.
 
 ## Verify
 

@@ -29,6 +29,7 @@ import { fileURLToPath } from "node:url";
 import { PLACES_ASSET, VILLAGES_ASSET, loadPlaces, loadVillages } from "./geonames.ts";
 import { loadFeedsConfig } from "./feeds.ts";
 import { ASSET_KEYS, BASEMAP_FILES } from "./assets-version.ts";
+import { RAIL_SPEC, ROAD_SPEC, URBAN_RAIL_SPEC, ensureOvertureExtracts } from "./geometry/overture.ts";
 import { BASEMAP_TILES_KEY, buildBasemapTiles } from "./basemap/tiles.ts";
 import { log, warn } from "./util/log.ts";
 
@@ -106,6 +107,10 @@ async function main() {
       failed = true;
     }
   }
+
+  // one scan of the remote Overture segments for all graph parts instead of one each (~35 min saved per kind)
+  const specs = [only.has("rail") && RAIL_SPEC, only.has("urbanrail") && URBAN_RAIL_SPEC, only.has("road") && ROAD_SPEC].filter((x) => !!x);
+  if (specs.length > 1) await ensureOvertureExtracts(work, log, specs);
 
   if (only.has("rail")) {
     await mkdir(join(out, "rail"), { recursive: true });

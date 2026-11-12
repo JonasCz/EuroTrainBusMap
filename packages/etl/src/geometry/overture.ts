@@ -199,6 +199,66 @@ export async function ensureOvertureExtract(workDir: string, log: Log, spec: Ext
   }
 }
 
+/** Raw Overture columns that every spec's `select` and `where` read, so each spec runs unchanged on a combined extract. */
+const RAW_COLUMNS = 'id, subtype, class, subclass, names, rail_flags, road_flags, connectors, geometry';
+
+/**
+ * Extract several kinds in ONE scan of the remote segment files (each scan reads the same row groups, ~30-40 min):
+ * the rows any spec wants go to a local combined parquet, which is then split into the per-kind extracts with the
+ * specs' own select / where. Kinds already cached or overridden by env are skipped. On any failure nothing is lost:
+ * ensureOvertureExtract then extracts each kind by itself (with its release fallback).
+ */
+export async function ensureOvertureExtracts(workDir: string, log: Log, specs: ExtractSpec[]): Promise<void> {
+  const dir = join(workDir, 'overture');
+  mkdirSync(dir, { recursive: true });
+  const saved: Record<string, string> = {};
+  for (const k of ['AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'AWS_SESSION_TOKEN', 'AWS_PROFILE', 'AWS_DEFAULT_PROFILE']) {
+    if (process.env[k] !== undefined) { saved[k] = process.env[k]!; delete process.env[k]; }
+  }
+  let c: DuckDBConnection | null = null;
+  try {
+    c = await openDuckDB(workDir, log, ['httpfs', 'spatial']);
+    const release = await resolveRelease(c, log);
+    if (!release) return;
+    const fileOf = (s: ExtractSpec) => join(dir, `${extractPrefix(s.kind)}${release}.parquet`);
+    const todo = specs.filter((s) => !process.env[s.env] && !(existsSync(fileOf(s)) && statSync(fileOf(s)).size > 0));
+    if (todo.length < 2) return; // a single kind is extracted by itself
+    log(`  overture: extracting ${todo.map((s) => s.kind).join(' + ')} segments from release ${release} in one scan (takes ~30-45 min)…`);
+    const t0 = Date.now();
+    await c.run(`CREATE OR REPLACE SECRET overture (TYPE s3, PROVIDER config, KEY_ID '', SECRET '', REGION 'us-west-2')`);
+    const src = `s3://overturemaps-us-west-2/release/${release}/theme=transportation/type=segment/*.parquet`;
+    const combined = join(dir, `combined-${COVERAGE_ID}-${release}.parquet.tmp`);
+    rmSync(combined, { force: true });
+    try {
+      await c.run(`COPY (
+        SELECT ${RAW_COLUMNS}, filename AS src_file, file_row_number AS src_row
+        FROM read_parquet('${src}', hive_partitioning=false, filename=true, file_row_number=true)
+        WHERE ${coverageWhere()}
+          AND (${todo.map((s) => `(${s.where})`).join(' OR ')})
+      ) TO '${combined}' (FORMAT parquet, COMPRESSION zstd)`);
+      log(`  overture: combined scan done in ${((Date.now() - t0) / 1000).toFixed(0)} s (${(statSync(combined).size / 1e6).toFixed(0)} MB)`);
+      for (const s of todo) {
+        const file = fileOf(s), tmp = file + '.tmp';
+        rmSync(tmp, { force: true });
+        // the same rows as a scan of its own; in source order, which (unlike a remote multi-file scan, whose order
+        // varies from run to run) makes the extract deterministic
+        await c.run(`COPY (SELECT ${s.select} FROM read_parquet('${combined}') WHERE ${s.where} ORDER BY src_file, src_row) TO '${tmp}' (FORMAT parquet, COMPRESSION zstd)`);
+        renameSync(tmp, file);
+        const re = new RegExp(`^${extractPrefix(s.kind)}.*\\.parquet$`);
+        for (const f of readdirSync(dir)) if (re.test(f) && join(dir, f) !== file) rmSync(join(dir, f), { force: true });
+        log(`  overture: ${s.kind} extract ${(statSync(file).size / 1e6).toFixed(0)} MB`);
+      }
+    } finally {
+      rmSync(combined, { force: true });
+    }
+  } catch (e) {
+    log(`  overture: combined extraction failed (${String(e).slice(0, 160)}); extracting each kind by itself`);
+  } finally {
+    if (c) closeDuckDB(c);
+    Object.assign(process.env, saved);
+  }
+}
+
 async function extractWith(c: DuckDBConnection, spec: ExtractSpec, dir: string, cached: string[], log: Log): Promise<string> {
   let release = await resolveRelease(c, log);
   if (!release) {
