@@ -12,10 +12,8 @@
  * CLI: node --import tsx src/basemap/tiles.ts --out <dir> [--cache <dir>] [--maxzoom 9]
  */
 import { execFileSync } from "node:child_process";
-import { createWriteStream, existsSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { Readable } from "node:stream";
-import { pipeline } from "node:stream/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
@@ -25,6 +23,7 @@ import { boxesOverlap, clipRingFlat, quantize, ringBox, simplifyRing, type Poly,
 import { readPolygons, type Box } from "./shp.ts";
 import { readTar, tarEntries } from "./tar.ts";
 import { writeLayerFile } from "../tilelayers.ts";
+import { downloadCached } from "../download.ts";
 import { COVERAGE_ID, MAP_BBOX, PACK_LAYER, type BasemapIndex } from "@etbm/shared";
 
 export const BASEMAP_TILES_KEY = "basemap/tiles-v2.tar";
@@ -44,21 +43,18 @@ type Log = (m: string) => void;
 
 export type { BasemapIndex };
 
-async function download(url: string, file: string, log: Log): Promise<void> {
+/** Downloads with retries and backoff (downloadCached): one dropped connection must not cost a 2-hour asset refresh. */
+async function download(url: string, file: string, log: Log, ua: string): Promise<void> {
   if (existsSync(file)) return;
   log(`basemap: downloading ${url}`);
-  const res = await fetch(url);
-  if (!res.ok || !res.body) throw new Error(`download failed ${res.status} ${url}`);
-  await pipeline(Readable.fromWeb(res.body as never), createWriteStream(file + ".part"));
-  const { rename } = await import("node:fs/promises");
-  await rename(file + ".part", file);
+  await downloadCached(url, file, ua, { retries: 6 });
 }
 
-async function landShapefile(cacheDir: string, log: Log): Promise<string> {
+async function landShapefile(cacheDir: string, log: Log, ua: string): Promise<string> {
   const shp = join(cacheDir, "land-polygons-complete-4326", "land_polygons.shp");
   if (existsSync(shp)) return shp;
   const zip = join(cacheDir, "land-polygons-complete-4326.zip");
-  await download(LAND_ZIP, zip, log);
+  await download(LAND_ZIP, zip, log, ua);
   log("basemap: unzipping land_polygons.shp");
   execFileSync("unzip", ["-o", "-q", zip, "land-polygons-complete-4326/land_polygons.shp", "-d", cacheDir]);
   return shp;
@@ -80,8 +76,8 @@ function prep(poly: Poly, bbox: Box, f: number): Item | null {
   return { poly: out, box: ringBox(out[0]!) };
 }
 
-async function loadLand(cacheDir: string, bbox: Box, log: Log): Promise<Item[]> {
-  const shp = await landShapefile(cacheDir, log);
+async function loadLand(cacheDir: string, bbox: Box, log: Log, ua: string): Promise<Item[]> {
+  const shp = await landShapefile(cacheDir, log, ua);
   const items: Item[] = [];
   let pts = 0;
   for (const rec of readPolygons(shp, bbox)) {
@@ -96,11 +92,11 @@ async function loadLand(cacheDir: string, bbox: Box, log: Log): Promise<Item[]> 
   return items;
 }
 
-async function loadLakes(cacheDir: string, bbox: Box, log: Log): Promise<Item[]> {
+async function loadLakes(cacheDir: string, bbox: Box, log: Log, ua: string): Promise<Item[]> {
   const items: Item[] = [];
   for (const name of LAKE_FILES) {
     const file = join(cacheDir, `${name}.geojson`);
-    await download(`${NE}/${name}.geojson`, file, log);
+    await download(`${NE}/${name}.geojson`, file, log, ua);
     const fc = JSON.parse(await readFile(file, "utf8")) as { features: { geometry: { type: string; coordinates: number[][][] | number[][][][] } | null }[] };
     for (const f of fc.features) {
       const g = f.geometry;
@@ -222,6 +218,8 @@ export interface TilesOptions {
   minZoom?: number;
   maxZoom?: number;
   log?: Log;
+  /** User-Agent of the downloads (feeds.json `userAgent`). */
+  userAgent?: string;
 }
 
 /** Build all tiles; returns the tar bytes (index.json + tiles/…) and the index. */
@@ -230,8 +228,9 @@ export async function buildBasemapTiles(o: TilesOptions): Promise<{ tar: Buffer;
   const bbox = o.bbox ?? BASEMAP_BBOX;
   const minZoom = o.minZoom ?? BASEMAP_MINZOOM, maxZoom = o.maxZoom ?? BASEMAP_MAXZOOM;
   await mkdir(o.cacheDir, { recursive: true });
-  const land = await loadLand(o.cacheDir, bbox, log);
-  const lakes = await loadLakes(o.cacheDir, bbox, log);
+  const ua = o.userAgent ?? "EuroTrainBusMap";
+  const land = await loadLand(o.cacheDir, bbox, log, ua);
+  const lakes = await loadLakes(o.cacheDir, bbox, log, ua);
 
   const BZ = 5; // levels above this are cut block by block (a z5 tile at a time) to bound memory
   const byZoom = new Map<number, TileOut[]>();

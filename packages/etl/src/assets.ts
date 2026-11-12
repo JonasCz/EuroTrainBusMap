@@ -97,7 +97,7 @@ async function main() {
   if (only.has("tiles")) {
     try {
       // Land polygons (~0.9 GB download, 5-10 min) → tiles; one tar so R2 gets a single object
-      const r = await buildBasemapTiles({ cacheDir: join(cacheDir, "basemap-src"), log });
+      const r = await buildBasemapTiles({ cacheDir: join(cacheDir, "basemap-src"), log, userAgent: cfg.userAgent });
       await mkdir(join(out, "basemap"), { recursive: true });
       await writeFile(join(out, BASEMAP_TILES_KEY), r.tar);
       log(`assets: ${BASEMAP_TILES_KEY} (${(r.tar.length / 1e6).toFixed(1)} MB)`);
