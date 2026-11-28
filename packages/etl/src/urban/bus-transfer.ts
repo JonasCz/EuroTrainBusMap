@@ -52,20 +52,71 @@ export interface BusStation {
   city: number;
 }
 
-/** Bus options per ordered pair of candidate stations, collected from the feeds one by one. */
+/** Values per option in BusCollector's lists: deps id, board, access, rest, signature. */
+const OPT = 5;
+
+/** 52-bit hash of small integers (two 32-bit FNV-1a lanes). */
+function hashInts(xs: ArrayLike<number>): number {
+  let h1 = 0x811c9dc5, h2 = 0x9747b28c;
+  for (let i = 0; i < xs.length; i++) {
+    const x = xs[i]! | 0;
+    h1 = Math.imul(h1 ^ x, 0x01000193);
+    h2 = Math.imul(h2 ^ x, 0x5bd1e995);
+    h2 ^= h2 >>> 15;
+  }
+  return (h1 >>> 0) * 1048576 + (h2 >>> 12);
+}
+
+const sameDeps = (a: number[][], b: number[][]) => a.length === b.length && a.every((d, i) => d.length === b[i]!.length && d.every((x, k) => x === b[i]![k]));
+
+/**
+ * Bus options per ordered pair of candidate stations, collected from the feeds one by one. Every pattern of every feed
+ * passes through here and the options stay until all feeds are read, so they are kept compact (the weekly build ran
+ * out of heap with an object, a string signature and a Set per option): per pair one flat list of numbers (OPT per
+ * option), the departure lists interned (a line found in several feeds, or variants with the same timetable, share one).
+ */
 export class BusCollector {
   private grid: PointGrid;
   private lon: Float64Array;
   private lat: Float64Array;
-  /** key a * 2^20 + b (station ids) → options */
-  readonly options = new Map<number, BusOption[]>();
-  private seen = new Map<number, Set<string>>();
+  /** key a * 2^20 + b (station ids) → OPT numbers per option */
+  private opts = new Map<number, number[]>();
+  /** interned departure lists, by id; ids by content hash */
+  private deps: number[][][] = [];
+  private depsByHash = new Map<number, number[]>();
   patterns = 0;
 
   constructor(readonly stations: BusStation[]) {
     this.lon = Float64Array.from(stations, (s) => s.lon);
     this.lat = Float64Array.from(stations, (s) => s.lat);
     this.grid = new PointGrid(this.lon, this.lat, stations.length);
+  }
+
+  /** Ordered station pairs (key a * 2^20 + b) with at least one option. */
+  keys(): IterableIterator<number> {
+    return this.opts.keys();
+  }
+
+  /** The options of an ordered pair. */
+  options(key: number): BusOption[] | undefined {
+    const l = this.opts.get(key);
+    if (!l) return undefined;
+    const out: BusOption[] = [];
+    for (let k = 0; k < l.length; k += OPT) out.push({ deps: this.deps[l[k]!]!, board: l[k + 1]!, access: l[k + 2]!, rest: l[k + 3]! });
+    return out;
+  }
+
+  private internDeps(deps: number[][]): number {
+    const flat: number[] = [];
+    for (const d of deps) flat.push(d.length, ...d);
+    const h = hashInts(flat);
+    const ids = this.depsByHash.get(h);
+    if (ids) for (const id of ids) if (sameDeps(this.deps[id]!, deps)) return id;
+    const id = this.deps.length;
+    this.deps.push(deps);
+    if (ids) ids.push(id);
+    else this.depsByHash.set(h, [id]);
+    return id;
   }
 
   /** Add the bus patterns of a feed (only those with times). */
@@ -101,18 +152,31 @@ export class BusCollector {
             if (!o || total < o.access + o.rest) best.set(key, { board: times.t[i]!, access: a.min, rest: ride + b.min });
           }
         }
+    // per day type: count, first and last departure, sum (the signature shifts the first and last by the boarding time)
+    const ds = times.deps.map((d) => [d.length, d[0] ?? 0, d[d.length - 1] ?? 0, d.reduce((s, x) => s + x, 0)] as const);
+    let depsId = -1;
+    const sigIn: number[] = [];
     for (const [key, o] of best) {
       const a = Math.floor(key / 1048576), b = key % 1048576;
       if (fastDist(this.lon[a]!, this.lat[a]!, this.lon[b]!, this.lat[b]!) > TRANSIT_MAX_M) continue;
       // the same line from two feeds: same departures at the boarding stop and same ride
-      const sig = `${o.access}|${o.rest}|${times.deps.map((d) => (d.length ? `${d.length}:${d[0]! + o.board}:${d[d.length - 1]! + o.board}:${d.reduce((s, x) => s + x, 0)}` : "")).join("|")}`;
-      let seen = this.seen.get(key);
-      if (!seen) this.seen.set(key, (seen = new Set()));
-      if (seen.has(sig)) continue;
-      seen.add(sig);
-      let list = this.options.get(key);
-      if (!list) this.options.set(key, (list = []));
-      list.push({ deps: times.deps, ...o });
+      sigIn.length = 0;
+      sigIn.push(o.access, o.rest);
+      for (const [n, first, last, sum] of ds) sigIn.push(n, n ? first + o.board : -1, n ? last + o.board : -1, sum);
+      const sig = hashInts(sigIn);
+      let list = this.opts.get(key);
+      if (list) {
+        let dup = false;
+        for (let k = 4; k < list.length; k += OPT)
+          if (list[k] === sig) {
+            dup = true;
+            break;
+          }
+        if (dup) continue;
+      }
+      if (depsId < 0) depsId = this.internDeps(times.deps);
+      if (!list) this.opts.set(key, [depsId, o.board, o.access, o.rest, sig]);
+      else list.push(depsId, o.board, o.access, o.rest, sig);
     }
   }
 }
@@ -176,13 +240,14 @@ export function busPairs(col: BusCollector): Map<number, BusPair[]> {
   const S = col.stations;
   const byCity = new Map<number, BusPair[]>();
   const done = new Set<number>();
-  for (const [key, opts] of col.options) {
+  for (const key of col.keys()) {
     const a = Math.floor(key / 1048576), b = key % 1048576;
     const lo = Math.min(a, b), hi = Math.max(a, b);
     if (done.has(lo * 1048576 + hi)) continue;
     done.add(lo * 1048576 + hi);
-    const back = col.options.get(b * 1048576 + a);
+    const back = col.options(b * 1048576 + a);
     if (!back) continue;
+    const opts = col.options(key)!;
     const ab = busBands(opts), ba = busBands(back);
     if (!ab || !ba) continue;
     const bands = Array.from({ length: TRANSIT_VALUES }, (_, h) => (ab[h]! && ba[h]! ? Math.max(ab[h]!, ba[h]!) : 0));

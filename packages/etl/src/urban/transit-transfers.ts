@@ -37,8 +37,8 @@ export async function computeTransitTransfers(o: TransitTransferOptions): Promis
   const log = o.log ?? defaultLog;
   const urbanFeeds = await loadUrbanFeedDefs();
   const staleMaxDays = o.staleMaxDays ?? o.cfg.staleMaxDays;
-  const tfeeds = await gatherTransitFeeds({ cfg: o.cfg, urbanFeeds, workDir: o.work, assetsDir: o.assets, startDate: o.startDate, download: true, staleMaxDays, log });
-  const rail = computeTransit(tfeeds, o.cities, o.stations, log);
+  // the rail-bound feeds are not kept past computeTransit (not held during the bus pass, which needs the heap)
+  const rail = computeTransit(await gatherTransitFeeds({ cfg: o.cfg, urbanFeeds, workDir: o.work, assetsDir: o.assets, startDate: o.startDate, download: true, staleMaxDays, log }), o.cities, o.stations, log);
   const bus = await computeBusTransfers({ cfg: o.cfg, urbanFeeds, workDir: o.work, assetsDir: o.assets, startDate: o.startDate, download: true, staleMaxDays }, o.cities, o.stations, log);
   const byCity = new Map<number, number[][]>();
   let pairs = 0, busPairs = 0;
