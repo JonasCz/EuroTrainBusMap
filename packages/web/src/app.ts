@@ -407,9 +407,14 @@ export class App {
       const deps = timetable(cf, net.ctx, s.filters, dest, date, cands);
       const traffic = pairTraffic(cf, net.ctx, s.filters, dest, originStation);
       const corridors = trafficCats(traffic);
-      // no direct service: journeys with changes, with as few connections as needed (see renderJourneys)
-      if (!corridors.size && this.transfers.available) {
-        await this.renderJourneys(cf, origin, originStation, dest, date, stale);
+      const direct = corridors.size > 0;
+      // no direct service, or the journeys asked for (view=journeys): journeys with changes (see renderJourneys)
+      if (!direct && s.allJourneys) {
+        this.set({ allJourneys: undefined }, { replace: true }); // nothing direct: the canonical URL
+        return;
+      }
+      if ((!direct || s.allJourneys) && this.transfers.available) {
+        await this.renderJourneys(cf, origin, originStation, dest, date, stale, direct);
         return;
       }
       const next = deps.length ? [] : nextServiceDates(cf, net.ctx, s.filters, dest, date, 5, originStation);
@@ -436,6 +441,7 @@ export class App {
         next,
         inHorizon: inHorizon(net.cal, date),
         hasService: corridors.size > 0,
+        canSearch: this.transfers.available,
         serviceDays: lazy(() => serviceDates(cf, net.ctx, s.filters, dest, originStation, cands)),
       });
       this.frame([origin, dest], `p${origin}-${dest}`);
@@ -660,7 +666,7 @@ export class App {
    * cities' timetables (route names, schedule view). Searched with the connections set (at least one), then with one
    * more at a time up to MAX_TRANSFERS while nothing is found; the view says when it searched with more than set.
    */
-  private async renderJourneys(cf: CityFile, origin: number, originStation: number | undefined, dest: number, date: string, stale: () => boolean): Promise<void> {
+  private async renderJourneys(cf: CityFile, origin: number, originStation: number | undefined, dest: number, date: string, stale: () => boolean, direct: boolean): Promise<void> {
     const net = this.net;
     const s = this.state;
     const set = s.xfer.transfers;
@@ -673,7 +679,9 @@ export class App {
       date,
       today: this.today(origin),
       settings: x,
-      ...(x.transfers > set ? { auto: set } : {}),
+      direct,
+      // a direct pair starts with one change (the list holds the direct journeys too): only more is escalated
+      ...(direct ? (x.transfers > Math.max(1, set) ? { auto: Math.max(1, set) } : {}) : x.transfers > set ? { auto: set } : {}),
     });
     let base = baseOf(xs);
     document.title = `${originStation !== undefined ? stationName(net, originStation) : net.cities[origin]!.name} → ${net.cities[dest]!.name} – EuroTrainBusMap`;
@@ -703,7 +711,8 @@ export class App {
     if (stale()) return;
     const corridors = trafficCats(traffic);
     if (rows.length) rememberPair(net, origin, dest);
-    this.panel.show({ ...base, status: "done", rows });
+    const nextDirect = direct && !rows.length ? nextServiceDates(cf, net.ctx, s.filters, dest, date, 5, originStation) : undefined;
+    this.panel.show({ ...base, status: "done", rows, ...(nextDirect ? { nextDirect } : {}) });
     await this.map.setHighlight({ emphasis: { ...emphasis, focus: this.withCorridorEnds(new Set([origin, dest]), corridors) }, corridors, traffic });
     if (!stale()) this.useTracks(journeyTracks(this.trackCtx, rows, (route) => this.chooseJourney(route), false));
   }
@@ -991,7 +1000,7 @@ export class App {
   /** Swap the departure and the destination (the date and the view are kept; a station or journey is dropped). */
   swap(): void {
     const s = this.state;
-    if (s.city !== undefined && s.dest !== undefined) this.set({ city: s.dest, dest: s.city, station: undefined, legs: [] });
+    if (s.city !== undefined && s.dest !== undefined) this.set({ city: s.dest, dest: s.city, station: undefined, legs: [], allJourneys: s.allJourneys });
   }
 
   shiftDate(days: number): void {

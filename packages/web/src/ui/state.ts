@@ -11,6 +11,11 @@ export interface AppState {
   /** Origin narrowed to one station of `city` (slug of its short name, see stationSlug); unset = the whole city. */
   station?: string;
   dest?: number;
+  /**
+   * Show the journeys with changes of the pair (URL `view=journeys`, with a destination) also when it has a direct
+   * service; without it the pair's direct timetable is shown. Dropped with a new pair (see applyPatch).
+   */
+  allJourneys?: boolean;
   /** Selected date (origin-local), undefined = today. */
   date?: string;
   filters: Filters;
@@ -65,6 +70,8 @@ export function applyPatch(state: AppState, patch: Partial<AppState>): AppState 
     next.legs = [];
   }
   if (next.dest === undefined) next.legs = [];
+  // the journeys list belongs to the pair: another departure or destination (or none) drops it, unless the patch names it
+  if (next.dest === undefined || (!("allJourneys" in patch) && (("dest" in patch && patch.dest !== state.dest) || ("city" in patch && patch.city !== state.city)))) delete next.allJourneys;
   // the trip schedule and the onward scope belong to the last leg: a new leg (or step) resets them unless named
   if ("legs" in patch && !("schedule" in patch)) delete next.schedule;
   if (("legs" in patch || "schedule" in patch) && !("journey" in patch)) delete next.journey;
@@ -288,6 +295,7 @@ export function parseHash(net: Net, hash: string): AppState {
     ...(city !== undefined ? { city } : {}),
     ...(station && /^[a-z0-9-]{1,80}$/.test(station) ? { station } : {}),
     ...(dest !== undefined && dest !== city ? { dest } : {}),
+    ...(dest !== undefined && dest !== city && q.get("view") === "journeys" ? { allJourneys: true } : {}),
     ...(isValidDate(date) ? { date } : {}),
     filters: { cats: f === null ? ALL_CATS : decodeCats(f), ...(f === null || f.includes(LOCAL_LETTER) ? {} : { local: false }) },
     legs,
@@ -306,6 +314,7 @@ export function toHash(net: Net, s: AppState): string {
   if (s.city !== undefined) q.push(`from=${net.slug[s.city]}`);
   if (s.city !== undefined && s.station) q.push(`station=${s.station}`);
   if (s.city !== undefined && s.dest !== undefined) q.push(`to=${net.slug[s.dest]}`);
+  if (s.city !== undefined && s.dest !== undefined && s.allJourneys) q.push("view=journeys");
   if (s.date && s.city !== undefined) q.push(`date=${s.date}`);
   if (s.legs.length && s.dest !== undefined) {
     q.push(`legs=${encodeLegs(s.legs)}`);

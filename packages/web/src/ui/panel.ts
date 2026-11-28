@@ -55,8 +55,12 @@ export type View =
        * the arrival; a journey picked is appended to the legs.
        */
       cont?: { legs: LegInfo[]; origin: number };
-      /** no direct service: searched with more connections than set (`settings.transfers`) since fewer found nothing; the number set */
+      /** searched with more connections than set (`settings.transfers`) since fewer found nothing; the number set */
       auto?: number;
+      /** the pair has a direct service (the list is the pair's journeys, the direct ones among them, see the Direct | All journeys control) */
+      direct?: boolean;
+      /** when a direct pair has no journey on the day: the next days with direct departures */
+      nextDirect?: string[];
     }
   | {
       kind: "timetable";
@@ -69,6 +73,8 @@ export type View =
       next: string[];
       inHorizon: boolean;
       hasService: boolean;
+      /** journeys with changes can be searched (the Direct | All journeys control, the empty state's button) */
+      canSearch: boolean;
       /** origin-local dates with departures (date picker dots); computed on first use */
       serviceDays: () => ReadonlySet<string>;
     }
@@ -1146,11 +1152,30 @@ export class Panel {
         ? `${found} · after arriving ${fmtTime(arrived!.arrUtc, originTz)}`
         : `Searching journeys after arriving ${fmtTime(arrived!.arrUtc, originTz)}…`
       : v.status === "done"
-        ? `${found} · no direct service`
-        : `No direct service · searching journeys with up to ${connWord(k)}…`;
+        ? v.direct
+          ? found
+          : `${found} · no direct service`
+        : v.direct
+          ? `Searching journeys with up to ${connWord(k)}…`
+          : `No direct service · searching journeys with up to ${connWord(k)}…`;
     const out: Node[] = [this.header(title, sub, { back: true })];
+    if (v.direct && !cont) out.push(this.seg(true));
     // searched with more connections than set: why, and with how many
-    if (v.auto !== undefined && !cont) {
+    if (v.auto !== undefined && !cont && v.direct) {
+      out.push(
+        h(
+          "p",
+          { class: "auto-note", role: "status" },
+          icon("info", 15),
+          " ",
+          v.status === "loading"
+            ? `No journey with up to ${connWord(v.auto)} on ${formatDateShort(v.date)} – searching with ${connWord(k)}…`
+            : v.rows.length
+              ? `No journey with up to ${connWord(v.auto)} on ${formatDateShort(v.date)}, so journeys with up to ${connWord(k)} are shown.`
+              : `No journey with up to ${connWord(v.auto)} on ${formatDateShort(v.date)}: searched with up to ${connWord(k)}.`,
+        ),
+      );
+    } else if (v.auto !== undefined && !cont) {
       const tried = k > 1 ? ` and no journey with ${k - 1 === 1 ? "1 connection" : `up to ${connWord(k - 1)}`}` : "";
       out.push(
         h(
@@ -1487,6 +1512,7 @@ export class Panel {
     const from = v.station !== undefined ? shortStationName(stationName(n, v.station), a.name) : a.name;
     const title = h("span", { class: "pair" }, v.station !== undefined ? `${from} (${a.name})` : from, h("span", { class: "pair-arrow", "aria-label": "to" }, icon("arrow", 16)), b.name);
     const out: Node[] = [this.header(title, v.deps.length ? `${v.deps.length} direct departure${v.deps.length === 1 ? "" : "s"}` : "Direct trips", { back: true })];
+    if (v.hasService && v.canSearch) out.push(this.seg(false));
     out.push(this.dateBar(v.date, v.today, v.serviceDays));
     if (!v.hasService) {
       out.push(h("p", { class: "pad muted" }, `No direct service between ${a.name} and ${b.name} with the selected modes.`));
@@ -1498,6 +1524,7 @@ export class Panel {
           "div",
           { class: "empty pad" },
           h("p", null, v.inHorizon ? `No direct departures on ${formatDateShort(v.date)}.` : `${formatDateShort(v.date)} is outside the timetable period (${formatDateShort(n.cal.startDate)} – ${formatDateShort(lastDate(n.cal))}).`),
+          v.canSearch && v.inHorizon ? emptyActions(h("button", { type: "button", class: "btn btn--primary", onclick: () => this.actions.set({ allJourneys: true }, { replace: true }) }, `Search journeys with changes on ${formatDateShort(v.date)}`)) : null,
           v.next.length
             ? h(
                 "p",
@@ -1556,6 +1583,13 @@ export class Panel {
     out.push(h("p", { class: "hint" }, "Times are local. Select a departure to see all its stops and the connections from each."));
     queueMicrotask(() => this.body.querySelector(".is-next")?.scrollIntoView({ block: "nearest" }));
     return out;
+  }
+
+  /** The `Direct | All journeys` control of a pair with direct service (all: the journeys with changes are shown). */
+  private seg(all: boolean): HTMLElement {
+    const btn = (label: string, on: boolean, allJourneys: boolean) =>
+      h("button", { type: "button", class: "seg-btn", "aria-pressed": String(on), onclick: () => !on && this.actions.set({ allJourneys: allJourneys || undefined }, { replace: true }) }, label);
+    return h("div", { class: "seg", role: "group", "aria-label": "Show" }, btn("Direct", !all, false), btn("All journeys", all, true));
   }
 
   /**
@@ -2278,6 +2312,12 @@ function viewKey(v: View): string {
   if (v.kind === "reach") return `reach:${v.city}:${v.station ?? ""}`;
   if (v.kind === "journeys" || v.kind === "timetable") return `${v.kind}:${v.city}:${v.station ?? ""}:${v.dest}:${v.date}`;
   return v.kind;
+}
+
+/** The buttons under an empty state's text (the first is the primary one). */
+function emptyActions(...buttons: (HTMLElement | null | false)[]): HTMLElement | null {
+  const b = buttons.filter((x): x is HTMLElement => !!x);
+  return b.length ? h("div", { class: "empty-actions" }, b) : null;
 }
 
 function connWord(k: number): string {
