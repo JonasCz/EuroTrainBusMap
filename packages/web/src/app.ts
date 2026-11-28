@@ -289,7 +289,7 @@ export class App {
     }
     this.panel.setFilters(s.filters);
     this.panel.changeBy = s.xfer.changeBy ?? "walk";
-    this.panel.setOrigin(s.city);
+    this.panel.setEnds(s.city, s.dest);
     const stale = () => tok !== this.token;
     this.useTracks(null);
     this.map.closePopup();
@@ -982,6 +982,12 @@ export class App {
   setTransfers(x: TransferSettings): void {
     storeSettings(x);
     this.set({ xfer: x }, { replace: true });
+  }
+
+  /** Swap the departure and the destination (the date and the view are kept; a station or journey is dropped). */
+  swap(): void {
+    const s = this.state;
+    if (s.city !== undefined && s.dest !== undefined) this.set({ city: s.dest, dest: s.city, station: undefined, legs: [] });
   }
 
   shiftDate(days: number): void {

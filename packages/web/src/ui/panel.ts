@@ -183,22 +183,37 @@ export interface PanelActions {
   /** Remove the first or last leg of the shown journey (`label`: the vehicle, for the undo notice). */
   removeLeg(end: "first" | "last", label: string): void;
   today(city: number): string;
+  /** Swap the departure and the destination (date and view kept). */
+  swap(): void;
 }
 
 type SheetMode = "peek" | "half" | "full";
+/** The two ends of the journey the fields set. */
+type End = "from" | "to";
+/** A row of the suggestion list. */
+type Option = { kind: "city"; id: number } | { kind: "label"; text: string };
 
 export class Panel {
   actions!: PanelActions;
   private body: HTMLElement;
   private sheet: HTMLElement;
   private chips: HTMLElement;
-  private search: HTMLInputElement;
-  private listbox: HTMLUListElement;
+  /** The From / To fields of the journey and the list of suggestions under them (see bindFields). */
+  private inputs!: Record<End, HTMLInputElement>;
+  private clears!: Record<End, HTMLButtonElement>;
+  private odList: HTMLUListElement;
+  private swapBtn: HTMLButtonElement;
   private mode: SheetMode = "peek";
   private lastKind = "";
   private lastKey = "";
-  private matches: number[] = [];
+  /** The committed place names shown in the fields (empty: none). */
+  private names: Record<End, string> = { from: "", to: "" };
+  /** The field the list belongs to (focused); null: closed. */
+  private activeEnd: End | null = null;
+  private options: Option[] = [];
   private active = -1;
+  /** A destination picked before a departure city: kept until the departure is picked (not in the URL). */
+  private pendingTo: number | undefined;
   onLayout?: () => void;
   /** How changes between stations are made (the transfer settings), for the changes shown without a search result. */
   changeBy: ChangeBy = "walk";
@@ -210,11 +225,13 @@ export class Panel {
     this.sheet = root.querySelector<HTMLElement>(".sheet")!;
     this.body = root.querySelector<HTMLElement>(".sheet-body")!;
     this.chips = root.querySelector<HTMLElement>(".chips")!;
-    this.search = root.querySelector<HTMLInputElement>("#search")!;
-    this.listbox = root.querySelector<HTMLUListElement>("#search-list")!;
+    this.inputs = { from: root.querySelector<HTMLInputElement>("#search")!, to: root.querySelector<HTMLInputElement>("#search-to")! };
+    this.clears = { from: root.querySelector<HTMLButtonElement>('[data-end="from"] .od-clear')!, to: root.querySelector<HTMLButtonElement>('[data-end="to"] .od-clear')! };
+    this.odList = root.querySelector<HTMLUListElement>("#od-list")!;
+    this.swapBtn = root.querySelector<HTMLButtonElement>(".od-swap")!;
     root.querySelector(".sheet-handle")!.addEventListener("click", () => this.setMode(this.mode === "peek" ? "half" : this.mode === "half" ? "full" : "peek"));
     this.buildChips();
-    this.bindSearch();
+    this.bindFields();
     this.bindTrackHover();
     this.setMode("peek");
   }
@@ -326,59 +343,105 @@ export class Panel {
     }
   }
 
-  // ---- search -------------------------------------------------------------------
+  // ---- From / To fields -----------------------------------------------------------
 
-  private bindSearch(): void {
-    const update = () => {
-      if (!slugify(this.search.value)) {
-        this.closeList();
-        return;
-      }
-      this.matches = this.matchCities(this.search.value, 8);
-      this.active = this.matches.length ? 0 : -1;
-      this.renderList();
-    };
-    this.search.addEventListener("input", update);
-    // the field shows the departure city: focusing selects it, so typing replaces it
-    this.search.addEventListener("focus", () => {
-      if (this.originName && this.search.value === this.originName) {
-        this.search.select();
-        return;
-      }
-      update();
-    });
-    this.search.addEventListener("blur", () =>
-      setTimeout(() => {
-        this.closeList();
-        if (document.activeElement !== this.search) this.search.value = this.originName;
-      }, 150),
-    );
-    this.search.addEventListener("keydown", (e) => {
-      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-        if (!this.matches.length) return;
+  /**
+   * One combobox controller for both fields: typing lists matching cities, a pick sets that end of the journey (the
+   * fields are a projection of the state, see setEnds; nothing writes state from a blur).
+   */
+  private bindFields(): void {
+    for (const end of ["from", "to"] as const) {
+      const input = this.inputs[end];
+      input.addEventListener("input", () => {
+        this.clears[end].hidden = !input.value;
+        this.refresh(end);
+      });
+      // a field shows its committed place: focusing selects it, so typing replaces it
+      input.addEventListener("focus", () => {
+        this.activeEnd = end;
+        if (this.names[end] && input.value === this.names[end]) input.select();
+        this.refresh(end);
+      });
+      input.addEventListener("blur", () =>
+        setTimeout(() => {
+          if (document.activeElement === input) return;
+          input.value = this.shownName(end);
+          this.clears[end].hidden = !input.value;
+          if (this.activeEnd === end) this.closeList();
+        }, 150),
+      );
+      input.addEventListener("keydown", (e) => this.onKey(end, e));
+      const clear = this.clears[end];
+      clear.addEventListener("mousedown", (e) => {
         e.preventDefault();
-        this.active = (this.active + (e.key === "ArrowDown" ? 1 : -1) + this.matches.length) % this.matches.length;
-        this.renderList();
-      } else if (e.key === "Enter") {
-        const id = this.matches[this.active];
-        if (id !== undefined) this.pick(id);
-      } else if (e.key === "Escape") {
-        this.search.value = this.originName;
-        this.closeList();
-        if (this.originName) this.search.select();
-      }
-    });
+        this.clear(end);
+      });
+    }
+    this.swapBtn.addEventListener("click", () => this.actions.swap());
   }
 
-  /** The departure city's name, shown in the search field (empty: none selected). */
-  private originName = "";
+  /** What a field shows when not edited: the committed name (a destination picked before the departure counts). */
+  private shownName(end: End): string {
+    return end === "to" && this.pendingTo !== undefined && !this.names.from ? (this.net.cities[this.pendingTo]?.name ?? "") : this.names[end];
+  }
 
-  /** Show the departure city (undefined: none) in the search field, unless the user is typing in it. */
-  setOrigin(city: number | undefined): void {
-    const name = city !== undefined ? (this.net.cities[city]?.name ?? "") : "";
-    if (name === this.originName) return;
-    this.originName = name;
-    if (document.activeElement !== this.search || !this.search.value) this.search.value = name;
+  private onKey(end: End, e: KeyboardEvent): void {
+    const input = this.inputs[end];
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      const pickable = this.options.map((o, i) => (o.kind === "label" ? -1 : i)).filter((i) => i >= 0);
+      if (!pickable.length) return;
+      e.preventDefault();
+      const at = pickable.indexOf(this.active);
+      this.active = pickable[(at + (e.key === "ArrowDown" ? 1 : -1) + pickable.length) % pickable.length]!;
+      this.renderList();
+    } else if (e.key === "Enter") {
+      const o = this.options[this.active];
+      if (o && !this.odList.hidden) {
+        e.preventDefault();
+        this.pick(end, o);
+      }
+    } else if (e.key === "Escape") {
+      if (this.odList.hidden) {
+        input.blur();
+        return;
+      }
+      input.value = this.shownName(end);
+      this.clears[end].hidden = !input.value;
+      this.closeList();
+      if (input.value) input.select();
+    }
+  }
+
+  /** The list for what field `end` holds: matching cities for typed text, else the empty-query suggestions. */
+  private refresh(end: End): void {
+    const input = this.inputs[end];
+    const typed = slugify(input.value) && input.value !== this.shownName(end);
+    this.options = typed ? this.matchCities(input.value, 8, end === "to" ? (c) => c === this.actions.state.city : undefined).map((id): Option => ({ kind: "city", id })) : this.emptyOptions(end);
+    this.active = this.options.findIndex((o) => o.kind !== "label");
+    this.renderList();
+  }
+
+  /** The suggestions of an empty (or not yet edited) field. */
+  private emptyOptions(_end: End): Option[] {
+    return [];
+  }
+
+  /**
+   * The state's ends shown in the fields (undefined: none): each field is written unless the user is typing in it,
+   * the clear buttons and the swap button follow.
+   */
+  setEnds(city: number | undefined, dest: number | undefined): void {
+    if (city !== undefined) this.pendingTo = undefined;
+    const next: Record<End, string> = { from: city !== undefined ? (this.net.cities[city]?.name ?? "") : "", to: dest !== undefined ? (this.net.cities[dest]?.name ?? "") : "" };
+    for (const end of ["from", "to"] as const) {
+      const input = this.inputs[end];
+      const old = this.shownName(end);
+      this.names[end] = next[end];
+      const typing = document.activeElement === input && input.value !== "" && input.value !== old;
+      if (!typing) input.value = this.shownName(end);
+      this.clears[end].hidden = !input.value;
+    }
+    this.swapBtn.disabled = city === undefined || dest === undefined;
   }
 
   /** Cities whose name contains `text` (word starts first, then by importance), at most `limit`. */
@@ -438,18 +501,21 @@ export class Panel {
   }
 
   private renderList(): void {
-    this.listbox.replaceChildren(
-      ...this.matches.map((id, i) => {
-        const c = this.net.cities[id]!;
+    const end = this.activeEnd;
+    const input = end ? this.inputs[end] : null;
+    this.odList.replaceChildren(
+      ...this.options.map((o, i) => {
+        if (o.kind === "label") return h("li", { class: "opt-group", role: "presentation" }, o.text);
+        const c = this.net.cities[o.id]!;
         return h(
           "li",
           {
             role: "option",
-            id: `opt-${id}`,
+            id: `od-opt-${i}`,
             "aria-selected": String(i === this.active),
             onmousedown: (e: Event) => {
               e.preventDefault();
-              this.pick(id);
+              if (end) this.pick(end, o);
             },
           },
           h("span", { class: "opt-name" }, c.name),
@@ -457,26 +523,77 @@ export class Panel {
         );
       }),
     );
-    if (!this.matches.length && this.search.value) this.listbox.append(h("li", { class: "opt-empty", role: "presentation" }, "No matching city"));
-    this.listbox.hidden = !this.listbox.childElementCount;
-    this.search.setAttribute("aria-expanded", String(!this.listbox.hidden));
-    if (this.active >= 0) this.search.setAttribute("aria-activedescendant", `opt-${this.matches[this.active]}`);
-    else this.search.removeAttribute("aria-activedescendant");
+    if (!this.options.length && input?.value && input.value !== this.shownName(end!)) this.odList.append(h("li", { class: "opt-empty", role: "presentation" }, "No matching city"));
+    this.odList.hidden = !this.odList.childElementCount;
+    for (const e of ["from", "to"] as const) {
+      const on = e === end && !this.odList.hidden;
+      this.inputs[e].setAttribute("aria-expanded", String(on));
+      if (on && this.active >= 0) this.inputs[e].setAttribute("aria-activedescendant", `od-opt-${this.active}`);
+      else this.inputs[e].removeAttribute("aria-activedescendant");
+    }
+    this.odList.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
   }
 
   private closeList(): void {
-    this.listbox.hidden = true;
-    this.search.setAttribute("aria-expanded", "false");
-    this.search.removeAttribute("aria-activedescendant");
+    this.odList.hidden = true;
+    this.activeEnd = null;
+    for (const e of ["from", "to"] as const) {
+      this.inputs[e].setAttribute("aria-expanded", "false");
+      this.inputs[e].removeAttribute("aria-activedescendant");
+    }
   }
 
-  /** The field searches the departure city: a pick replaces it (destinations are picked in the list or on the map). */
-  private pick(id: number): void {
+  /**
+   * A pick sets that end of the journey. From: keeps the destination (a destination equal to the new departure
+   * swaps the two), then asks for the destination if there is none; To: needs a departure first.
+   */
+  private pick(end: End, o: Option): void {
+    const s = this.actions.state;
     this.closeList();
-    this.originName = this.net.cities[id]?.name ?? "";
-    this.search.value = this.originName;
-    this.actions.set({ city: id, dest: undefined, legs: [] });
+    if (o.kind !== "city") return;
+    const id = o.id;
+    if (end === "from") {
+      const to = s.dest ?? this.pendingTo;
+      if (id === s.dest && s.city !== undefined) {
+        this.inputs.from.blur();
+        this.actions.swap();
+        this.focusHeading = true;
+        return;
+      }
+      this.names.from = this.net.cities[id]?.name ?? "";
+      this.inputs.from.value = this.names.from;
+      this.actions.set({ city: id, legs: [], ...(to !== undefined && to !== id ? { dest: to } : {}) });
+      if (to === undefined || to === id) this.inputs.to.focus();
+      else {
+        this.focusHeading = true;
+        this.inputs.from.blur();
+      }
+      return;
+    }
+    if (s.city === undefined) {
+      this.pendingTo = id;
+      this.inputs.to.value = this.net.cities[id]?.name ?? "";
+      this.clears.to.hidden = false;
+      this.inputs.from.focus();
+      return;
+    }
     this.focusHeading = true;
+    this.inputs.to.blur();
+    this.actions.set({ dest: id, legs: [] });
+  }
+
+  /** The × of a field: clears that end (a departure takes the destination with it) and keeps the focus there. */
+  private clear(end: End): void {
+    const s = this.actions.state;
+    this.inputs[end].value = "";
+    this.clears[end].hidden = true;
+    if (end === "from") {
+      this.pendingTo = undefined;
+      this.actions.set({ city: undefined, dest: undefined, legs: [], date: undefined });
+    } else if (s.dest !== undefined) this.actions.set({ dest: undefined, legs: [] });
+    else this.pendingTo = undefined;
+    this.inputs[end].focus();
+    this.refresh(end);
   }
 
   // ---- views ------------------------------------------------------------------
@@ -1235,12 +1352,7 @@ export class Panel {
     const originTz = cityTz(n, v.city);
     const from = v.station !== undefined ? shortStationName(stationName(n, v.station), a.name) : a.name;
     const title = h("span", { class: "pair" }, v.station !== undefined ? `${from} (${a.name})` : from, h("span", { class: "pair-arrow", "aria-label": "to" }, icon("arrow", 16)), b.name);
-    const swap = h(
-      "button",
-      { type: "button", class: "icon-btn", "aria-label": "Reverse direction", title: "Reverse direction", onclick: () => this.actions.set({ city: v.dest, dest: v.city, legs: [] }) },
-      icon("swap"),
-    );
-    const out: Node[] = [this.header(title, v.deps.length ? `${v.deps.length} direct departure${v.deps.length === 1 ? "" : "s"}` : "Direct trips", { back: true, extra: swap })];
+    const out: Node[] = [this.header(title, v.deps.length ? `${v.deps.length} direct departure${v.deps.length === 1 ? "" : "s"}` : "Direct trips", { back: true })];
     out.push(this.dateBar(v.date, v.today, v.serviceDays));
     if (!v.hasService) {
       out.push(h("p", { class: "pad muted" }, `No direct service between ${a.name} and ${b.name} with the selected modes.`));
