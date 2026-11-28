@@ -25,6 +25,7 @@ import { groupJourneys } from "./logic/journeygroups.ts";
 import { TransferClient, matchLeg, type ReachLines, type ReachRound } from "./data/transfer.ts";
 import type { Journey, SearchParams, TransferSettings } from "./logic/transfer.ts";
 import { MAX_TRANSFERS } from "./logic/transfer.ts";
+import { rememberPair, rememberPlace } from "./ui/recent.ts";
 import type { JourneyRow, XferDest, XferView } from "./ui/panel.ts";
 import type { Reach } from "./logic/reach.ts";
 
@@ -323,6 +324,7 @@ export class App {
 
     // ---- one city (or one station of it): reachable destinations
     if (s.dest === undefined) {
+      rememberPlace(net, origin);
       const tReach = performance.now();
       const reach = computeReach(cf, net.ctx, s.filters, originStation);
       if (import.meta.env.DEV) console.debug(`[perf] reach ${reach.dests.size} dests ${Math.round(performance.now() - tReach)} ms`);
@@ -422,6 +424,7 @@ export class App {
       this.useTracks(pairTracks(this.trackCtx, () => (runs ??= pairRuns(cf, net.ctx, filters, dest, originStation, cands)), deps, (d) => this.chooseDeparture(d)));
       const fromName = originStation !== undefined ? stationName(net, originStation) : originName;
       document.title = `${fromName} → ${net.cities[dest]!.name} – EuroTrainBusMap`;
+      rememberPair(net, origin, dest);
       this.panel.show({
         kind: "timetable",
         city: origin,
@@ -699,6 +702,7 @@ export class App {
     const rows = await this.journeyRows(res.journeys, origin, Promise.resolve(cf), traffic);
     if (stale()) return;
     const corridors = trafficCats(traffic);
+    if (rows.length) rememberPair(net, origin, dest);
     this.panel.show({ ...base, status: "done", rows });
     await this.map.setHighlight({ emphasis: { ...emphasis, focus: this.withCorridorEnds(new Set([origin, dest]), corridors) }, corridors, traffic });
     if (!stale()) this.useTracks(journeyTracks(this.trackCtx, rows, (route) => this.chooseJourney(route), false));

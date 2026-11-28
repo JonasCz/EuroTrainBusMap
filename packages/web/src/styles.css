@@ -562,6 +562,26 @@ h2:focus {
   margin: 6px 0 10px;
   color: var(--muted);
 }
+.recent-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+}
+.recent-head .section {
+  padding-left: 0;
+  padding-right: 0;
+}
+.recent-list {
+  margin: 0 -10px 6px;
+  padding: 0;
+}
+.recent-list .dest {
+  grid-template-columns: 22px 1fr;
+}
+.recent-list .dest-cats {
+  width: auto;
+  color: var(--faint);
+}
 .legend {
   list-style: none;
   padding: 0;

@@ -21,6 +21,7 @@ import { datePicker, focusPicker } from "./datepicker.ts";
 import { depCats, depsWith, type StationDeps } from "../logic/stations.ts";
 import { groupJourneys, legBrand, type JourneyGroup } from "../logic/journeygroups.ts";
 import { legsKey } from "../logic/tracks.ts";
+import { clearRecents, loadRecents } from "./recent.ts";
 
 export type View =
   | { kind: "intro" }
@@ -191,7 +192,7 @@ type SheetMode = "peek" | "half" | "full";
 /** The two ends of the journey the fields set. */
 type End = "from" | "to";
 /** A row of the suggestion list. */
-type Option = { kind: "city"; id: number } | { kind: "label"; text: string };
+type Option = { kind: "city"; id: number; recent?: boolean } | { kind: "pair"; from: number; to: number } | { kind: "label"; text: string };
 
 export class Panel {
   actions!: PanelActions;
@@ -421,9 +422,28 @@ export class Panel {
     this.renderList();
   }
 
-  /** The suggestions of an empty (or not yet edited) field. */
-  private emptyOptions(_end: End): Option[] {
-    return [];
+  /**
+   * The suggestions of an empty (or not yet edited) field, from the recent searches. From: recent places. To: the
+   * destinations recently searched from the departure, then other recent places; with no departure yet, recent pairs.
+   */
+  private emptyOptions(end: End): Option[] {
+    const r = loadRecents(this.net);
+    const from = this.actions.state.city;
+    const name = (c: number) => this.net.cities[c]?.name ?? "";
+    const out: Option[] = [];
+    const listed = new Set<number>();
+    if (end === "to" && from === undefined) {
+      if (r.pairs.length) out.push({ kind: "label", text: "Recent journeys" }, ...r.pairs.slice(0, 5).map(([a, b]): Option => ({ kind: "pair", from: a, to: b })));
+      return out;
+    }
+    if (end === "to") {
+      const dests = r.pairs.filter((p) => p[0] === from).map((p) => p[1]).slice(0, 3);
+      if (dests.length) out.push({ kind: "label", text: `Recent from ${name(from!)}` }, ...dests.map((id): Option => ({ kind: "city", id, recent: true })));
+      for (const d of dests) listed.add(d);
+    }
+    const places = r.places.filter((c) => c !== from && !listed.has(c)).slice(0, 5);
+    if (places.length) out.push({ kind: "label", text: "Recent" }, ...places.map((id): Option => ({ kind: "city", id, recent: true })));
+    return out;
   }
 
   /**
@@ -507,21 +527,18 @@ export class Panel {
     this.odList.replaceChildren(
       ...this.options.map((o, i) => {
         if (o.kind === "label") return h("li", { class: "opt-group", role: "presentation" }, o.text);
-        const c = this.net.cities[o.id]!;
-        return h(
-          "li",
-          {
-            role: "option",
-            id: `od-opt-${i}`,
-            "aria-selected": String(i === this.active),
-            onmousedown: (e: Event) => {
-              e.preventDefault();
-              if (end) this.pick(end, o);
-            },
+        const attrs = {
+          role: "option",
+          id: `od-opt-${i}`,
+          "aria-selected": String(i === this.active),
+          onmousedown: (e: Event) => {
+            e.preventDefault();
+            if (end) this.pick(end, o);
           },
-          h("span", { class: "opt-name" }, c.name),
-          h("span", { class: "opt-meta" }, c.country),
-        );
+        };
+        if (o.kind === "pair") return h("li", { ...attrs, class: "opt-recent" }, icon("history", 15), h("span", { class: "opt-name" }, `${this.net.cities[o.from]?.name ?? ""} → ${this.net.cities[o.to]?.name ?? ""}`));
+        const c = this.net.cities[o.id]!;
+        return h("li", { ...attrs, class: o.recent ? "opt-recent" : undefined }, o.recent ? icon("history", 15) : null, h("span", { class: "opt-name" }, c.name), h("span", { class: "opt-meta" }, c.country));
       }),
     );
     if (!this.options.length && input?.value && input.value !== this.shownName(end!)) this.odList.append(h("li", { class: "opt-empty", role: "presentation" }, "No matching city"));
@@ -551,7 +568,13 @@ export class Panel {
   private pick(end: End, o: Option): void {
     const s = this.actions.state;
     this.closeList();
-    if (o.kind !== "city") return;
+    if (o.kind === "label") return;
+    if (o.kind === "pair") {
+      this.focusHeading = true;
+      this.inputs[end].blur();
+      this.actions.set({ city: o.from, dest: o.to, legs: [] });
+      return;
+    }
     const id = o.id;
     if (end === "from") {
       const to = s.dest ?? this.pendingTo;
@@ -729,6 +752,7 @@ export class Panel {
           h("li", null, h("b", null, "To"), " – pick a destination: direct or with changes, we find the connections"),
           h("li", null, "Pick a departure to see every stop and the onward connections"),
         ),
+        this.recentJourneys(),
         h(
           "ul",
           { class: "legend", "aria-label": "Transport modes on the map" },
@@ -744,6 +768,32 @@ export class Panel {
         ),
       ),
     ];
+  }
+
+  /** The last journeys searched (a pair each), one tap to repeat; "Clear" forgets them. Null when there are none. */
+  private recentJourneys(): HTMLElement | null {
+    const pairs = loadRecents(this.net).pairs.slice(0, 4);
+    if (!pairs.length) return null;
+    const name = (c: number) => this.net.cities[c]?.name ?? "";
+    return h(
+      "div",
+      { class: "recent" },
+      h("div", { class: "recent-head" }, h("h3", { class: "section" }, "Recent journeys"), h("button", { type: "button", class: "link small", onclick: () => {
+        clearRecents();
+        this.show({ kind: "intro" });
+      } }, "Clear")),
+      h(
+        "ul",
+        { class: "dest-list recent-list", "aria-label": "Recent journeys" },
+        pairs.map(([a, b]) =>
+          h(
+            "li",
+            null,
+            h("button", { type: "button", class: "dest", onclick: () => this.actions.set({ city: a, dest: b, legs: [] }) }, h("span", { class: "dest-cats" }, icon("history", 14)), h("span", { class: "dest-name" }, `${name(a)} → ${name(b)}`)),
+          ),
+        ),
+      ),
+    );
   }
 
   private reach(v: Extract<View, { kind: "reach" }>): Node[] {
