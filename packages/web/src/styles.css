@@ -562,6 +562,17 @@ h2:focus {
   margin: 6px 0 10px;
   color: var(--muted);
 }
+.locate-box {
+  margin: 0 0 10px;
+}
+.locate-box .btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.locate-box p {
+  margin: 6px 0 0;
+}
 .recent-head {
   display: flex;
   align-items: baseline;
@@ -2515,4 +2526,8 @@ dialog::backdrop {
 .src-link:hover {
   color: var(--text);
   text-decoration-color: currentColor;
+}
+.btn:disabled {
+  opacity: 0.6;
+  cursor: default;
 }

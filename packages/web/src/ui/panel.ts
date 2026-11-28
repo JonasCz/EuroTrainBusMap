@@ -22,6 +22,7 @@ import { depCats, depsWith, type StationDeps } from "../logic/stations.ts";
 import { groupJourneys, legBrand, type JourneyGroup } from "../logic/journeygroups.ts";
 import { legsKey } from "../logic/tracks.ts";
 import { clearRecents, loadRecents } from "./recent.ts";
+import { nearestCity } from "../logic/nearest.ts";
 
 export type View =
   | { kind: "intro" }
@@ -188,11 +189,13 @@ export interface PanelActions {
   swap(): void;
 }
 
+const LOCATE_TITLE = "Uses your browser's location once to pick the nearest city; it is not sent anywhere.";
+
 type SheetMode = "peek" | "half" | "full";
 /** The two ends of the journey the fields set. */
 type End = "from" | "to";
 /** A row of the suggestion list. */
-type Option = { kind: "city"; id: number; recent?: boolean } | { kind: "pair"; from: number; to: number } | { kind: "label"; text: string };
+type Option = { kind: "city"; id: number; recent?: boolean } | { kind: "pair"; from: number; to: number } | { kind: "locate" } | { kind: "label"; text: string };
 
 export class Panel {
   actions!: PanelActions;
@@ -432,6 +435,7 @@ export class Panel {
     const name = (c: number) => this.net.cities[c]?.name ?? "";
     const out: Option[] = [];
     const listed = new Set<number>();
+    if (end === "from" && this.canLocate()) out.push({ kind: "locate" });
     if (end === "to" && from === undefined) {
       if (r.pairs.length) out.push({ kind: "label", text: "Recent journeys" }, ...r.pairs.slice(0, 5).map(([a, b]): Option => ({ kind: "pair", from: a, to: b })));
       return out;
@@ -536,12 +540,14 @@ export class Panel {
             if (end) this.pick(end, o);
           },
         };
+        if (o.kind === "locate") return h("li", { ...attrs, class: "opt-action", title: LOCATE_TITLE }, icon("locate", 15), h("span", { class: "opt-name" }, this.locating ? "Locating…" : "Use my location"));
         if (o.kind === "pair") return h("li", { ...attrs, class: "opt-recent" }, icon("history", 15), h("span", { class: "opt-name" }, `${this.net.cities[o.from]?.name ?? ""} → ${this.net.cities[o.to]?.name ?? ""}`));
         const c = this.net.cities[o.id]!;
         return h("li", { ...attrs, class: o.recent ? "opt-recent" : undefined }, o.recent ? icon("history", 15) : null, h("span", { class: "opt-name" }, c.name), h("span", { class: "opt-meta" }, c.country));
       }),
     );
     if (!this.options.length && input?.value && input.value !== this.shownName(end!)) this.odList.append(h("li", { class: "opt-empty", role: "presentation" }, "No matching city"));
+    else if (this.locateMsg && this.options.some((o) => o.kind === "locate")) this.odList.append(h("li", { class: "opt-empty", role: "presentation" }, this.locateMsg));
     this.odList.hidden = !this.odList.childElementCount;
     for (const e of ["from", "to"] as const) {
       const on = e === end && !this.odList.hidden;
@@ -567,6 +573,10 @@ export class Panel {
    */
   private pick(end: End, o: Option): void {
     const s = this.actions.state;
+    if (o.kind === "locate") {
+      this.locate();
+      return;
+    }
     this.closeList();
     if (o.kind === "label") return;
     if (o.kind === "pair") {
@@ -575,35 +585,104 @@ export class Panel {
       this.actions.set({ city: o.from, dest: o.to, legs: [] });
       return;
     }
-    const id = o.id;
     if (end === "from") {
-      const to = s.dest ?? this.pendingTo;
-      if (id === s.dest && s.city !== undefined) {
-        this.inputs.from.blur();
-        this.actions.swap();
-        this.focusHeading = true;
-        return;
-      }
-      this.names.from = this.net.cities[id]?.name ?? "";
-      this.inputs.from.value = this.names.from;
-      this.actions.set({ city: id, legs: [], ...(to !== undefined && to !== id ? { dest: to } : {}) });
-      if (to === undefined || to === id) this.inputs.to.focus();
-      else {
-        this.focusHeading = true;
-        this.inputs.from.blur();
-      }
+      this.chooseFrom(o.id);
       return;
     }
     if (s.city === undefined) {
-      this.pendingTo = id;
-      this.inputs.to.value = this.net.cities[id]?.name ?? "";
+      this.pendingTo = o.id;
+      this.inputs.to.value = this.net.cities[o.id]?.name ?? "";
       this.clears.to.hidden = false;
       this.inputs.from.focus();
       return;
     }
     this.focusHeading = true;
     this.inputs.to.blur();
-    this.actions.set({ dest: id, legs: [] });
+    this.actions.set({ dest: o.id, legs: [] });
+  }
+
+  /**
+   * Set the departure city (a pick in From, or the nearest city): the destination is kept (a destination equal to the new
+   * departure swaps the two); with none, the To field is asked for next.
+   */
+  private chooseFrom(id: number): void {
+    const s = this.actions.state;
+    this.closeList();
+    const to = s.dest ?? this.pendingTo;
+    if (id === s.dest && s.city !== undefined) {
+      this.inputs.from.blur();
+      this.focusHeading = true;
+      this.actions.swap();
+      return;
+    }
+    this.names.from = this.net.cities[id]?.name ?? "";
+    this.inputs.from.value = this.names.from;
+    this.actions.set({ city: id, legs: [], ...(to !== undefined && to !== id ? { dest: to } : {}) });
+    if (to === undefined || to === id) this.inputs.to.focus();
+    else {
+      this.focusHeading = true;
+      this.inputs.from.blur();
+    }
+  }
+
+  // ---- use my location --------------------------------------------------------------
+
+  private locating = false;
+  /** Why the last attempt found no city (empty: none). */
+  private locateMsg = "";
+
+  /** The browser can tell the position (needs HTTPS or localhost). */
+  private canLocate(): boolean {
+    return "geolocation" in navigator && isSecureContext;
+  }
+
+  /**
+   * Ask the browser for the position once (only ever called from a click) and start from the nearest city. The states
+   * show in the open list and on the intro's button.
+   */
+  private locate(): void {
+    if (this.locating || !this.canLocate()) return;
+    this.locating = true;
+    this.locateMsg = "";
+    this.locateUi();
+    const done = (msg: string) => {
+      this.locating = false;
+      this.locateMsg = msg;
+      this.locateUi();
+    };
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const id = nearestCity(this.net.cities, pos.coords.longitude, pos.coords.latitude);
+        if (id === undefined) return done("No city with services near you.");
+        done("");
+        this.chooseFrom(id);
+      },
+      (err) => done(err.code === err.PERMISSION_DENIED ? "Location is blocked for this site – type a city instead." : "Could not find your location – type a city instead."),
+      { enableHighAccuracy: false, timeout: 8000, maximumAge: 600000 },
+    );
+  }
+
+  /** Bring the intro's button and the open list up to date with the locating state. */
+  private locateUi(): void {
+    const box = this.body.querySelector(".locate-box");
+    if (box) box.replaceWith(this.locateBox()!);
+    if (this.activeEnd === "from") this.refresh("from");
+  }
+
+  /** "Use my location" for the intro: the button and what became of the last try. Null when the browser cannot. */
+  private locateBox(): HTMLElement | null {
+    if (!this.canLocate()) return null;
+    return h(
+      "div",
+      { class: "locate-box" },
+      h(
+        "button",
+        { type: "button", class: "btn", title: LOCATE_TITLE, disabled: this.locating, "aria-busy": this.locating ? "true" : null, onclick: () => this.locate() },
+        icon("locate", 15),
+        this.locating ? " Locating…" : " Use my location",
+      ),
+      this.locateMsg ? h("p", { class: "small muted", role: "status" }, this.locateMsg) : null,
+    );
   }
 
   /** The × of a field: clears that end (a departure takes the destination with it) and keeps the focus there. */
@@ -752,6 +831,7 @@ export class Panel {
           h("li", null, h("b", null, "To"), " – pick a destination: direct or with changes, we find the connections"),
           h("li", null, "Pick a departure to see every stop and the onward connections"),
         ),
+        this.locateBox(),
         this.recentJourneys(),
         h(
           "ul",
