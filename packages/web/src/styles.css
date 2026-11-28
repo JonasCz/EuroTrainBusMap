@@ -2067,6 +2067,31 @@ dialog::backdrop {
 .dest--xfer .dest-cats {
   opacity: 0.75;
 }
+/* connections off: the places with connections, greyed (a pick switches connections on) */
+.dest-group.is-preview .section,
+.dest-group.is-preview .dest {
+  color: var(--muted);
+}
+.dest-group.is-preview .dest-cats {
+  opacity: 0.45;
+}
+.dest-group.is-preview .dest-name {
+  font-weight: 400;
+}
+.auto-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0 16px 8px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  font-size: 13px;
+}
+.auto-note .icon {
+  flex: none;
+  margin-top: 2px;
+}
 .xfer-dialog .view-head {
   position: static;
 }

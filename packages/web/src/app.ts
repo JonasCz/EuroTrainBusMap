@@ -24,6 +24,7 @@ import { applyPatch, entryOf, extendLegPatch, navPath, parseHash, removeLegPatch
 import { groupJourneys } from "./logic/journeygroups.ts";
 import { TransferClient, matchLeg, type ReachLines, type ReachRound } from "./data/transfer.ts";
 import type { Journey, SearchParams, TransferSettings } from "./logic/transfer.ts";
+import { MAX_TRANSFERS } from "./logic/transfer.ts";
 import type { JourneyRow, XferDest, XferView } from "./ui/panel.ts";
 import type { Reach } from "./logic/reach.ts";
 
@@ -288,6 +289,7 @@ export class App {
     }
     this.panel.setFilters(s.filters);
     this.panel.changeBy = s.xfer.changeBy ?? "walk";
+    this.panel.setOrigin(s.city);
     const stale = () => tok !== this.token;
     this.useTracks(null);
     this.map.closePopup();
@@ -330,23 +332,26 @@ export class App {
       document.title = `${label} – EuroTrainBusMap`;
       const date = s.date ?? this.today(origin);
       const xs = s.xfer;
-      const params: SearchParams = { origin, ...(originStation !== undefined ? { originStation } : {}), date, cats: s.filters.cats, ...xs };
+      // direct only: the places one connection away are still searched, listed greyed (a pick switches connections on) and not drawn
+      const preview = xs.transfers === 0 && this.transfers.available;
+      const params: SearchParams = { origin, ...(originStation !== undefined ? { originStation } : {}), date, cats: s.filters.cats, ...xs, ...(preview ? { transfers: 1 } : {}) };
       const key = JSON.stringify(params);
-      const cached = xs.transfers > 0 && this.xferCache?.key === key ? this.xferCache : null;
+      const cached = params.transfers > 0 && this.xferCache?.key === key ? this.xferCache : null;
       const xv: XferView = cached?.view ?? {
         settings: xs,
         date,
         today: this.today(origin),
-        status: xs.transfers === 0 ? "off" : this.transfers.available ? "loading" : "unavailable",
+        status: xs.transfers === 0 && !preview ? "off" : this.transfers.available ? "loading" : "unavailable",
         dests: [],
         rounds: 0,
+        ...(preview ? { preview } : {}),
       };
       const reachView: View = { kind: "reach", city: origin, ...(originStation !== undefined ? { station: originStation } : {}), reach, stationDeps: stationDepartures(cf, net.ctx), xfer: xv };
       this.panel.show(reachView);
       await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
       if (stale()) return;
       const emphasis = { focus, active: true, origin, ...(originStation !== undefined ? { originStation } : {}) };
-      await this.map.setHighlight({ emphasis: { ...emphasis, ...(cached ? { levels: cached.levels } : {}) }, corridors: reach.corridors, traffic: reach.traffic, ...(cached?.lines ? { xferJson: cached.lines } : {}) });
+      await this.map.setHighlight({ emphasis: { ...emphasis, ...(cached && !preview ? { levels: cached.levels } : {}) }, corridors: reach.corridors, traffic: reach.traffic, ...(cached?.lines && !preview ? { xferJson: cached.lines } : {}) });
       if (stale()) return;
       let runs: ReturnType<typeof reachRuns> | null = null;
       const filters = s.filters;
@@ -368,6 +373,7 @@ export class App {
           this.xferCache = { key, view: st.view, lines: lastLines, levels: st.levels };
           if (import.meta.env.DEV) console.debug(`[perf] transfers round ${m.round}: ${Math.round(performance.now() - t0)} ms since start`);
           this.panel.show({ ...reachView, xfer: st.view });
+          if (preview) return;
           // keep the lines of the previous round until this round's arrive
           await this.map.setHighlight({ emphasis: { ...emphasis, levels: st.levels }, corridors: reach.corridors, traffic: reach.traffic, ...(lastLines ? { xferJson: lastLines } : {}) });
         });
@@ -382,7 +388,7 @@ export class App {
         });
       };
       try {
-        await this.transfers.reach(params, reach.corridors.keys(), onRound, onLines, originName);
+        await this.transfers.reach(params, reach.corridors.keys(), onRound, onLines, originName, preview);
         await chain;
       } catch (e) {
         if (!stale()) this.panel.show({ ...reachView, xfer: { ...xv, status: "error", message: (e as Error).message } });
@@ -399,7 +405,8 @@ export class App {
       const deps = timetable(cf, net.ctx, s.filters, dest, date, cands);
       const traffic = pairTraffic(cf, net.ctx, s.filters, dest, originStation);
       const corridors = trafficCats(traffic);
-      if (!corridors.size && s.xfer.transfers > 0 && this.transfers.available) {
+      // no direct service: journeys with changes, with as few connections as needed (see renderJourneys)
+      if (!corridors.size && this.transfers.available) {
         await this.renderJourneys(cf, origin, originStation, dest, date, stale);
         return;
       }
@@ -646,32 +653,42 @@ export class App {
   }
 
   /**
-   * A pair without a direct service, with connections enabled: the journeys with changes on the day, each
-   * resolved to the legs of the boarding cities' timetables (route names, schedule view).
+   * A pair without a direct service: the journeys with changes on the day, each resolved to the legs of the boarding
+   * cities' timetables (route names, schedule view). Searched with the connections set (at least one), then with one
+   * more at a time up to MAX_TRANSFERS while nothing is found; the view says when it searched with more than set.
    */
   private async renderJourneys(cf: CityFile, origin: number, originStation: number | undefined, dest: number, date: string, stale: () => boolean): Promise<void> {
     const net = this.net;
     const s = this.state;
-    const xs = s.xfer;
-    const base = {
+    const set = s.xfer.transfers;
+    let xs: TransferSettings = { ...s.xfer, transfers: Math.max(1, set) };
+    const baseOf = (x: TransferSettings) => ({
       kind: "journeys" as const,
       city: origin,
       ...(originStation !== undefined ? { station: originStation } : {}),
       dest,
       date,
       today: this.today(origin),
-      settings: xs,
-    };
+      settings: x,
+      ...(x.transfers > set ? { auto: set } : {}),
+    });
+    let base = baseOf(xs);
     document.title = `${originStation !== undefined ? stationName(net, originStation) : net.cities[origin]!.name} → ${net.cities[dest]!.name} – EuroTrainBusMap`;
     this.panel.show({ ...base, status: "loading", rows: [] });
     this.frame([origin, dest], `p${origin}-${dest}`);
     const emphasis = { focus: new Set([origin, dest]), active: true, origin, dest, ...(originStation !== undefined ? { originStation } : {}) };
     await this.map.setHighlight({ emphasis, corridors: new Map() });
-    const params: SearchParams = { origin, ...(originStation !== undefined ? { originStation } : {}), date, cats: s.filters.cats, ...xs, target: dest };
     let res: Awaited<ReturnType<TransferClient["journeys"]>>;
     try {
-      res = await this.transfers.journeys(params, `${net.cities[origin]!.name}→${net.cities[dest]!.name}`);
-      if (!res || stale()) return;
+      for (;;) {
+        const params: SearchParams = { origin, ...(originStation !== undefined ? { originStation } : {}), date, cats: s.filters.cats, ...xs, target: dest };
+        res = await this.transfers.journeys(params, `${net.cities[origin]!.name}→${net.cities[dest]!.name}`);
+        if (!res || stale()) return;
+        if (res.journeys.length || xs.transfers >= MAX_TRANSFERS) break;
+        xs = { ...xs, transfers: xs.transfers + 1 };
+        base = baseOf(xs);
+        this.panel.show({ ...base, status: "loading", rows: [] });
+      }
       await this.transfers.loadLines(res.chunks);
     } catch (e) {
       if (!stale()) this.panel.show({ ...base, status: "error", rows: [], message: (e as Error).message });

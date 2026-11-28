@@ -53,6 +53,8 @@ export type View =
        * the arrival; a journey picked is appended to the legs.
        */
       cont?: { legs: LegInfo[]; origin: number };
+      /** no direct service: searched with more connections than set (`settings.transfers`) since fewer found nothing; the number set */
+      auto?: number;
     }
   | {
       kind: "timetable";
@@ -133,6 +135,8 @@ export interface XferView {
   /** search rounds completed (1 = direct trips of the day) */
   rounds: number;
   message?: string;
+  /** connections are off (`settings.transfers` 0): the places one connection away, listed greyed; a pick switches connections on */
+  preview?: boolean;
 }
 
 /** A journey with changes; `route` is set when every leg was found in the boarding city's timetable. */
@@ -192,6 +196,7 @@ export class Panel {
   private listbox: HTMLUListElement;
   private mode: SheetMode = "peek";
   private lastKind = "";
+  private lastKey = "";
   private matches: number[] = [];
   private active = -1;
   onLayout?: () => void;
@@ -334,8 +339,20 @@ export class Panel {
       this.renderList();
     };
     this.search.addEventListener("input", update);
-    this.search.addEventListener("focus", update);
-    this.search.addEventListener("blur", () => setTimeout(() => this.closeList(), 150));
+    // the field shows the departure city: focusing selects it, so typing replaces it
+    this.search.addEventListener("focus", () => {
+      if (this.originName && this.search.value === this.originName) {
+        this.search.select();
+        return;
+      }
+      update();
+    });
+    this.search.addEventListener("blur", () =>
+      setTimeout(() => {
+        this.closeList();
+        if (document.activeElement !== this.search) this.search.value = this.originName;
+      }, 150),
+    );
     this.search.addEventListener("keydown", (e) => {
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         if (!this.matches.length) return;
@@ -346,10 +363,22 @@ export class Panel {
         const id = this.matches[this.active];
         if (id !== undefined) this.pick(id);
       } else if (e.key === "Escape") {
-        this.search.value = "";
+        this.search.value = this.originName;
         this.closeList();
+        if (this.originName) this.search.select();
       }
     });
+  }
+
+  /** The departure city's name, shown in the search field (empty: none selected). */
+  private originName = "";
+
+  /** Show the departure city (undefined: none) in the search field, unless the user is typing in it. */
+  setOrigin(city: number | undefined): void {
+    const name = city !== undefined ? (this.net.cities[city]?.name ?? "") : "";
+    if (name === this.originName) return;
+    this.originName = name;
+    if (document.activeElement !== this.search || !this.search.value) this.search.value = name;
   }
 
   /** Cities whose name contains `text` (word starts first, then by importance), at most `limit`. */
@@ -441,12 +470,12 @@ export class Panel {
     this.search.removeAttribute("aria-activedescendant");
   }
 
+  /** The field searches the departure city: a pick replaces it (destinations are picked in the list or on the map). */
   private pick(id: number): void {
-    this.search.value = "";
     this.closeList();
-    const s = this.actions.state;
-    if (s.city !== undefined && s.dest === undefined && id !== s.city) this.actions.set({ dest: id, legs: [] });
-    else this.actions.set({ city: id, dest: undefined, legs: [] });
+    this.originName = this.net.cities[id]?.name ?? "";
+    this.search.value = this.originName;
+    this.actions.set({ city: id, dest: undefined, legs: [] });
     this.focusHeading = true;
   }
 
@@ -470,7 +499,10 @@ export class Panel {
         if (v.kind !== "intro") this.setMode("half");
       }
       if (v.kind === "intro") this.setMode("peek");
-      if (v.kind !== this.lastKind) this.body.scrollTop = 0;
+      // another view, or the same kind for another place (a new departure city): from the top
+      const key = viewKey(v);
+      if (key !== this.lastKey) this.body.scrollTop = 0;
+      this.lastKey = key;
       this.lastKind = v.kind;
     }
     if (this.focusHeading) {
@@ -610,7 +642,12 @@ export class Panel {
       out.push(h("p", { class: "pad muted" }, x.status === "loading" ? "No direct services from here with the selected modes." : "No services from here with the selected modes."));
       return out;
     }
-    type Row = { city: number; minutes: number; cats: number; via?: number };
+    type Row = { city: number; minutes: number; cats: number; via?: number; level?: number };
+    // a place with connections switches on as many as it needs (connections off: the greyed preview)
+    const open = (d: Row) => {
+      const need = (d.level ?? 1) - 1;
+      this.actions.set({ dest: d.city, legs: [], ...(need > x.settings.transfers ? { xfer: { ...x.settings, transfers: need } } : {}) });
+    };
     const row = (d: Row) => {
       const dc = n.cities[d.city]!;
       return h(
@@ -618,40 +655,37 @@ export class Panel {
         { "data-q": slugify(dc.name), ...(d.via === undefined ? { "data-hl": `c:${d.city}` } : {}) },
         h(
           "button",
-          { type: "button", class: `dest${d.via !== undefined ? " dest--xfer" : ""}`, onclick: () => this.actions.set({ dest: d.city, legs: [] }) },
+          { type: "button", class: `dest${d.via !== undefined ? " dest--xfer" : ""}`, onclick: () => open(d) },
           h("span", { class: "dest-cats" }, CAT_ORDER.filter((k) => d.cats & k).map((k) => modeIcon(k, 14, CAT_LABEL[k]))),
           h(
             "span",
             { class: "dest-name" },
             dc.name,
             dc.country !== c.country ? h("span", { class: "cc" }, dc.country) : null,
-            d.via !== undefined && d.via >= 0 ? h("span", { class: "dest-via" }, `via ${n.cities[d.via]?.name ?? "?"}`) : null,
+            d.via !== undefined && d.via >= 0 ? h("span", { class: "dest-via" }, `via ${n.cities[d.via]?.name ?? "?"}${(d.level ?? 0) > 2 ? ` · ${connWord(d.level! - 1)}` : ""}`) : null,
           ),
           // a trip whose feed has no real times between two cities gives 0 minutes: show no duration rather than "0 min"
           h("span", { class: "dest-time" }, d.minutes >= 1 ? [h("span", { class: "muted small" }, "from "), fmtDuration(d.minutes)] : null),
         ),
       );
     };
-    // groups: per level (direct, 1 connection, 2 …) major places first, then everything else (still by importance)
-    const levels: [string, Row[]][] = [[x.status === "off" ? "" : " (direct)", dests]];
-    for (let lv = 2; lv <= 1 + x.settings.transfers; lv++) {
-      const items = xd.filter((d) => d.level === lv);
-      if (items.length) levels.push([` (with ${connWord(lv - 1)})`, items]);
-    }
+    // groups: direct, then with connections (any number, by importance), each major places first, then the others
+    const levels: [string, Row[], boolean][] = [[" (direct)", dests, false]];
+    if (xd.length) levels.push([" (1 or more connections)", xd, !!x.preview]);
     const all = levels.flatMap(([, items]) => items);
-    const groups: [string, Row[]][] = [];
-    for (const [suffix, items] of levels) {
+    const groups: [string, Row[], boolean][] = [];
+    for (const [suffix, items, grey] of levels) {
       const major = items.filter((d) => n.cities[d.city]!.importance >= 0.6);
       const minor = items.filter((d) => n.cities[d.city]!.importance < 0.6);
-      if (major.length && minor.length && (items.length > 20 || levels.length > 1)) groups.push([`Major destinations${suffix}`, major], [`Other places${suffix} · ${minor.length}`, minor]);
-      else if (items.length) groups.push([levels.length > 1 ? (major.length ? `Major destinations${suffix}` : `Other places${suffix}`) : "", items]);
+      if (major.length) groups.push([`Major places${suffix}`, major, grey]);
+      if (minor.length) groups.push([`Other places${suffix}${major.length ? ` · ${minor.length}` : ""}`, minor, grey]);
     }
     // the mode icon column is as wide as the most modes any destination has
     const ncats = Math.max(1, ...all.map((d) => CAT_ORDER.filter((k) => d.cats & k).length));
-    const lists = groups.map(([title, items]) =>
+    const lists = groups.map(([title, items, grey]) =>
       h(
         "section",
-        { class: "dest-group", style: `--ncats:${ncats}` },
+        { class: `dest-group${grey ? " is-preview" : ""}`, style: `--ncats:${ncats}`, ...(grey ? { title: "Connections are off: pick a place to search journeys with changes" } : {}) },
         title ? h("h3", { class: "section" }, title) : null,
         this.lazyList(h("ul", { class: "dest-list", "aria-label": title || `Direct destinations from ${c.name}` }), items, row, items[0]?.via !== undefined ? 300 : Infinity),
       ),
@@ -697,6 +731,14 @@ export class Panel {
     const kind = x.settings.maxWait === null ? "same-day " : "";
     const lines: (Node | string)[] = [];
     if (x.status === "off") lines.push(h("span", { class: "muted" }, "Direct only – tap the pencil to add destinations with connections"));
+    else if (x.preview)
+      lines.push(
+        h(
+          "span",
+          { class: `muted${x.status === "loading" ? " xfer-count is-loading" : ""}` },
+          x.status === "loading" ? "Direct only · looking for places with connections…" : "Direct only · places with connections are listed greyed: pick one to search with changes",
+        ),
+      );
     else if (x.status === "unavailable") lines.push(h("span", { class: "muted" }, "Connections with changes are not available for this data build."));
     else if (x.status === "error") lines.push(h("span", { class: "error" }, `Could not search connections: ${x.message ?? ""}`));
     else {
@@ -713,7 +755,7 @@ export class Panel {
       }
     }
     const rules =
-      x.status === "off" || x.status === "unavailable"
+      x.status === "off" || x.status === "unavailable" || x.preview
         ? null
         : h(
             "span",
@@ -856,6 +898,23 @@ export class Panel {
         ? `${found} · no direct service`
         : `No direct service · searching journeys with up to ${connWord(k)}…`;
     const out: Node[] = [this.header(title, sub, { back: true })];
+    // searched with more connections than set: why, and with how many
+    if (v.auto !== undefined && !cont) {
+      const tried = k > 1 ? ` and no journey with ${k - 1 === 1 ? "1 connection" : `up to ${connWord(k - 1)}`}` : "";
+      out.push(
+        h(
+          "p",
+          { class: "auto-note", role: "status" },
+          icon("info", 15),
+          " ",
+          v.status === "loading"
+            ? `No direct service between ${a.name} and ${b.name}${tried} – searching with ${connWord(k)}…`
+            : v.rows.length
+              ? `No direct service between ${a.name} and ${b.name}${tried}, so journeys with up to ${connWord(k)} are shown.`
+              : `No direct service between ${a.name} and ${b.name}: searched with up to ${connWord(k)}.`,
+        ),
+      );
+    }
     if (cont) {
       const o = n.cities[cont.origin]!.name;
       out.push(
@@ -1968,6 +2027,13 @@ function stopsBetween(sc: TripSchedule): string {
 }
 
 /** "1 connection", "2 connections" */
+/** What a view shows (kind and places): the list scrolls to the top when it changes, not when the same view updates. */
+function viewKey(v: View): string {
+  if (v.kind === "reach") return `reach:${v.city}:${v.station ?? ""}`;
+  if (v.kind === "journeys" || v.kind === "timetable") return `${v.kind}:${v.city}:${v.station ?? ""}:${v.dest}:${v.date}`;
+  return v.kind;
+}
+
 function connWord(k: number): string {
   return `${k} ${connNoun(k)}`;
 }
