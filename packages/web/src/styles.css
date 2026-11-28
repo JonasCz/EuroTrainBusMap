@@ -2571,3 +2571,49 @@ dialog::backdrop {
 .tt-earlier {
   padding: 4px 18px 6px;
 }
+
+.sortbar {
+  display: flex;
+  gap: 6px;
+  padding: 0 14px 8px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.sortbar::-webkit-scrollbar {
+  display: none;
+}
+.chip--sort {
+  --c: var(--cat-4);
+  flex: none;
+  height: 34px;
+  padding: 0 11px;
+}
+.chip--sort[aria-pressed="false"] {
+  color: var(--text);
+  background: var(--surface);
+}
+.sort-k {
+  color: var(--muted);
+  font-weight: 500;
+}
+.chip--sort[aria-pressed="true"] .sort-k {
+  color: inherit;
+}
+.sort-v {
+  font-variant-numeric: tabular-nums;
+}
+.tt-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.best-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 650;
+  background: color-mix(in srgb, var(--cat-4) 16%, var(--surface));
+}

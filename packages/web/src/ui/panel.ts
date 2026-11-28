@@ -710,6 +710,8 @@ export class Panel {
   private focusHeading = false;
   /** Today's departures that have left are listed (the "earlier" link was used); reset with the view (see show). */
   private showPast = false;
+  /** The journeys' sort chip pressed (null: the default ranking); reset with the view. */
+  private sort: SortKey | null = null;
 
   show(v: View): void {
     if (v.kind === "loading" && this.lastKind !== "intro" && this.lastKind !== "") {
@@ -720,7 +722,10 @@ export class Panel {
     this.viewCleanup = null;
     this.body.removeAttribute("aria-busy");
     // another view (or the same kind for another place or day): its own collapsed past departures
-    if (v.kind !== "loading" && viewKey(v) !== this.lastKey) this.showPast = false;
+    if (v.kind !== "loading" && viewKey(v) !== this.lastKey) {
+      this.showPast = false;
+      this.sort = null;
+    }
     const content = this.view(v);
     this.body.replaceChildren(...content);
     this.sheet.dataset.view = v.kind;
@@ -1254,6 +1259,8 @@ export class Panel {
     const isToday = v.date === v.today && !cont;
     let marked = false;
     const groups = journeyGroups(v.rows, n);
+    const best = v.status === "done" && v.rows.length >= 2 ? bestRows(v.rows, nowUtc, isToday) : {};
+    const bestKeys = (r: JourneyRow) => (Object.keys(best) as SortKey[]).filter((k) => best[k] === r);
     const cityName = (c: number) => n.cities[c]?.name ?? "";
     const row = (r: JourneyRow, g: JourneyGroup<JourneyRow>) => {
       const j = r.journey;
@@ -1298,24 +1305,26 @@ export class Panel {
         const stop = Math.round((first.depUtc - arrived.arrUtc) / 60000);
         changes.unshift(h("span", { title: `Stay on board at ${stationName(n, depStation)}: the same ${vehicleWord(first.cat)} runs on, no change` }, icon("seat", 13), ` Stay on board${stop > 0 ? ` · ${fmtDuration(stop)} stop` : ""}`));
       }
+      const wins = bestKeys(r);
       const numbers = r.legs.map((l) => l.info?.number).filter((x): x is string => !!x);
       const sameEnds = g.rows.every((o) => o.journey.legs[0]!.stations[o.journey.legs[0]!.board] === depStation && o.journey.legs[o.journey.legs.length - 1]!.stations[o.journey.legs[o.journey.legs.length - 1]!.alight] === arrStation);
       return h(
         "li",
-        { class: `${past ? "past" : ""}${isNext ? " is-next" : ""}`.trim(), "data-hl": `j:${v.rows.indexOf(r)}` },
+        { class: `${past ? "past" : ""}${isNext ? " is-next" : ""}`.trim(), "data-hl": `j:${v.rows.indexOf(r)}`, ...(wins.length ? { "data-best": wins.join(" ") } : {}) },
         h(
           "button",
           {
             type: "button",
             class: "tt-row",
             disabled: !r.route,
-            title: r.route ? `${r.legs.map((l) => (l.info ? [routeDisplayName(l.info.route), l.info.number].filter(Boolean).join(" ") : CAT_LABEL[l.raw.cat])).join(" + ")}: ${g.stay ? "stay on board – the journey rides on" : cont ? "add it to the journey" : "show the legs and the stops"}` : "This journey could not be matched to the timetable",
+            title: (r.route ? `${r.legs.map((l) => (l.info ? [routeDisplayName(l.info.route), l.info.number].filter(Boolean).join(" ") : CAT_LABEL[l.raw.cat])).join(" + ")}: ${g.stay ? "stay on board – the journey rides on" : cont ? "add it to the journey" : "show the legs and the stops"}` : "This journey could not be matched to the timetable") + (wins.length ? ` (${wins.map((k) => BEST_WORD[k].toLowerCase()).join(", ")})` : ""),
             onclick: () => r.route && (cont ? this.actions.chooseExtension(r.route, !!j.stay) : this.actions.chooseJourney(r.route)),
           },
           h("span", { class: "tt-times" }, timeEl(n, j.depUtc, depStation, { strong: true }), timeEl(n, j.arrUtc, arrStation, { refDate: localDate(j.depUtc, originTz), refTz: originTz })),
           h(
             "span",
             { class: "tt-main" },
+            wins.length ? h("span", { class: "tt-tags" }, wins.map((k) => h("span", { class: "best-tag" }, BEST_WORD[k]))) : null,
             h("span", { class: "tt-meta" }, changes.map((m, i) => [i ? h("span", { class: "sep" }, "·") : null, m])),
             numbers.length || !sameEnds
               ? h(
@@ -1366,28 +1375,82 @@ export class Panel {
             h("ol", { class: "tt-list jr-list" }, g.rows.map((r) => row(r, g))),
           );
     };
-    // the best options first; the rest on request
+    // the best options first; the rest on request. A sort chip orders the groups by their best journey for it (staying on board first)
     const FIRST_GROUPS = 8;
-    const shown = groups.slice(0, Math.max(FIRST_GROUPS, groups.filter((g) => g.stay).length + 1));
-    const items: HTMLElement[] = [];
-    shown.forEach((g, i) => {
-      // after staying on board: the other options (another vehicle, a break)
-      if (i && shown[i - 1]!.stay && !g.stay) items.push(h("li", { class: "jr-or" }, `Or get off in ${a.name} and change`));
-      items.push(groupEl(g));
-    });
-    const list = h("ol", { class: "jr-groups", "aria-label": `Journeys ${a.name} to ${b.name}` }, items);
-    if (groups.length > shown.length) {
-      const rest = groups.slice(shown.length);
-      const more: HTMLElement = h(
-        "li",
-        { class: "jr-more" },
-        h("button", { type: "button", class: "btn", onclick: () => more.replaceWith(...rest.map(groupEl)) }, `${rest.length} more option${rest.length === 1 ? "" : "s"} (${rest.reduce((k, g) => k + g.rows.length, 0)} journeys)`),
+    const build = (): HTMLElement[] => {
+      const key = this.sort;
+      const ordered = key
+        ? [
+            ...groups.filter((g) => g.stay),
+            ...groups
+              .filter((g) => !g.stay)
+              .map((g, i) => {
+                const open = isToday ? g.rows.filter((r) => r.journey.depUtc >= nowUtc) : g.rows;
+                const pool = open.length ? open : g.rows;
+                return { g, i, top: pool.reduce((m, r) => (better(r, m, key) ? r : m)) };
+              })
+              .sort((x, y) => (better(x.top, y.top, key) ? -1 : better(y.top, x.top, key) ? 1 : x.i - y.i))
+              .map((x) => x.g),
+          ]
+        : groups;
+      const shown = ordered.slice(0, Math.max(FIRST_GROUPS, ordered.filter((g) => g.stay).length + 1));
+      const items: HTMLElement[] = [];
+      shown.forEach((g, i) => {
+        // after staying on board: the other options (another vehicle, a break)
+        if (i && shown[i - 1]!.stay && !g.stay) items.push(h("li", { class: "jr-or" }, `Or get off in ${a.name} and change`));
+        items.push(groupEl(g));
+      });
+      const list = h("ol", { class: "jr-groups", "aria-label": `Journeys ${a.name} to ${b.name}` }, items);
+      if (ordered.length > shown.length) {
+        const rest = ordered.slice(shown.length);
+        const more: HTMLElement = h(
+          "li",
+          { class: "jr-more" },
+          h("button", { type: "button", class: "btn", onclick: () => more.replaceWith(...rest.map(groupEl)) }, `${rest.length} more option${rest.length === 1 ? "" : "s"} (${rest.reduce((k, g) => k + g.rows.length, 0)} journeys)`),
+        );
+        list.append(more);
+      }
+      const shownRows = shown.flatMap((g) => g.rows);
+      const note = isToday ? this.collapsePast(list, shownRows.filter((r) => r.journey.depUtc < nowUtc).length, shownRows.length, "journey") : null;
+      return note ? [note, list] : [list];
+    };
+    let nodes = build();
+    const keys = (Object.keys(best) as SortKey[]).sort((x, y) => (["arr", "dur", "chg"] as const).indexOf(x) - (["arr", "dur", "chg"] as const).indexOf(y));
+    if (keys.length) {
+      const value = (k: SortKey): string => {
+        const r = best[k]!;
+        const j = r.journey;
+        return k === "arr" ? fmtTime(j.arrUtc, cityTz(n, v.dest)) : k === "dur" ? fmtDuration(Math.round((j.arrUtc - j.depUtc) / 60000)) : j.legs.length > 1 ? String(j.legs.length - 1) : "Direct";
+      };
+      const bar = h(
+        "div",
+        { class: "sortbar", role: "group", "aria-label": "Sort journeys" },
+        keys.map((k) =>
+          h(
+            "button",
+            {
+              type: "button",
+              class: "chip chip--sort",
+              "data-sort": k,
+              "aria-pressed": String(this.sort === k),
+              onclick: () => {
+                this.sort = this.sort === k ? null : k;
+                for (const b of bar.querySelectorAll<HTMLElement>(".chip--sort")) b.setAttribute("aria-pressed", String(b.dataset.sort === this.sort));
+                const next = build();
+                nodes[0]!.before(...next);
+                for (const x of nodes) x.remove();
+                nodes = next;
+                if (this.sort) next[next.length - 1]!.querySelector(`[data-best~="${this.sort}"]`)?.scrollIntoView({ block: "nearest" });
+              },
+            },
+            h("span", { class: "sort-k" }, SORT_LABEL[k]),
+            h("span", { class: "sort-v" }, value(k)),
+          ),
+        ),
       );
-      list.append(more);
+      out.push(bar);
     }
-    const shownRows = shown.flatMap((g) => g.rows);
-    const note = isToday ? this.collapsePast(list, shownRows.filter((r) => r.journey.depUtc < nowUtc).length, shownRows.length, "journey") : null;
-    out.push(...(note ? [note] : []), list);
+    out.push(...nodes);
     out.push(h("p", { class: "hint" }, `Times are local. Grouped by the trains or buses taken and where to change; per option the departures not beaten by a later one arriving no later. Changes include the ${byWords(v.settings.changeBy)} between stations${groups.some((g) => g.stay) ? "; staying on board needs no time to change" : ""}. ${cont ? "Select a journey to add it." : "Select a journey for its legs and stops."}`));
     return out;
   }
@@ -2380,6 +2443,47 @@ function viewKey(v: View): string {
   if (v.kind === "reach") return `reach:${v.city}:${v.station ?? ""}`;
   if (v.kind === "journeys" || v.kind === "timetable") return `${v.kind}:${v.city}:${v.station ?? ""}:${v.dest}:${v.date}`;
   return v.kind;
+}
+
+/** What the sort chips of the journeys order by: earliest arrival, fastest, fewest changes. */
+type SortKey = "arr" | "dur" | "chg";
+const SORT_LABEL: Record<SortKey, string> = { arr: "Earliest arrival", dur: "Fastest", chg: "Fewest changes" };
+/** The short words of the badges on the best rows. */
+const BEST_WORD: Record<SortKey, string> = { arr: "Earliest", dur: "Fastest", chg: "Fewest changes" };
+
+/** The part of a journey row the sort criteria look at. */
+export interface SortRow {
+  journey: { depUtc: number; arrUtc: number; legs: readonly unknown[] };
+}
+
+/** The value of a row for a sort criterion (smaller is better): arrival, duration, legs. */
+function sortValue(r: SortRow, k: SortKey): number {
+  return k === "arr" ? r.journey.arrUtc : k === "dur" ? r.journey.arrUtc - r.journey.depUtc : r.journey.legs.length;
+}
+
+/** Is row `a` a better pick than `b` for `k`? Ties: the later departure (earliest arrival), the earlier one (fastest), the earlier arrival (fewest changes). */
+function better(a: SortRow, b: SortRow, k: SortKey): boolean {
+  const d = sortValue(a, k) - sortValue(b, k);
+  if (d) return d < 0;
+  if (k === "arr") return a.journey.depUtc > b.journey.depUtc;
+  if (k === "dur") return a.journey.depUtc < b.journey.depUtc;
+  return a.journey.arrUtc < b.journey.arrUtc;
+}
+
+/**
+ * The journeys that win each sort criterion: the earliest arrival (tie: the later departure), the fastest (tie: the
+ * earlier departure), the fewest changes (tie: the earlier arrival). Today (`isToday`) only journeys still to leave
+ * compete (all of them if none is). A criterion is left out when it does not tell the journeys apart.
+ */
+export function bestRows<R extends SortRow>(rows: readonly R[], nowUtc: number, isToday: boolean): Partial<Record<SortKey, R>> {
+  const open = isToday ? rows.filter((r) => r.journey.depUtc >= nowUtc) : rows;
+  const pool = open.length ? open : rows;
+  const out: Partial<Record<SortKey, R>> = {};
+  for (const k of ["arr", "dur", "chg"] as const) {
+    if (!pool.length || pool.every((r) => sortValue(r, k) === sortValue(pool[0]!, k))) continue;
+    out[k] = pool.reduce((m, r) => (better(r, m, k) ? r : m));
+  }
+  return out;
 }
 
 /** The buttons under an empty state's text (the first is the primary one). */
