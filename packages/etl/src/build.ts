@@ -1189,6 +1189,16 @@ export async function runBuild(ctx: BuildCtx): Promise<void> {
     c.coords = segmentPath(l, outSegs);
   });
   if (noSeg) log(`${noSeg} corridors without segments (own polyline)`);
+  // a geometry that collapses to one rounded point (stations a few metres apart, a zero-length route: segmentPath and
+  // simplifyLine drop repeated points) becomes the straight line between its stations (sanity wants ≥ 2 coords)
+  const collapsed: string[] = [];
+  for (const c of outCorr) {
+    if (c.coords.length >= 2) continue;
+    const A = outStations[c.a]!, B = outStations[c.b]!;
+    collapsed.push(`${c.id} ${A.name} – ${B.name}`);
+    c.coords = [[A.lon, A.lat], [B.lon, B.lat]];
+  }
+  if (collapsed.length) warn(`${collapsed.length} corridor(s) with a geometry of one point, drawn straight: ${collapsed.slice(0, 10).join("; ")}`);
   aggregateSegments(outCorr, outSegs);
   log(`${outSegs.length} line-graph segments for ${outCorr.length} corridors`);
   timer.start("output");
