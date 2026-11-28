@@ -281,7 +281,29 @@ h2:focus {
   color: var(--muted);
   flex: none;
 }
-#od-list li .opt-meta {
+#od-list li .steps {
+  margin: 6px 0 10px;
+  padding-left: 20px;
+  color: var(--muted);
+}
+.steps li {
+  margin: 2px 0;
+}
+.steps b {
+  color: var(--text);
+}
+.guide {
+  margin: 0 18px 6px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.guide .muted {
+  font-weight: 400;
+}
+.guide .icon {
+  vertical-align: -2px;
+}
+.opt-meta {
   margin-left: auto;
 }
 .opt-meta {

@@ -442,6 +442,7 @@ export class Panel {
       this.clears[end].hidden = !input.value;
     }
     this.swapBtn.disabled = city === undefined || dest === undefined;
+    this.inputs.to.placeholder = city !== undefined && dest === undefined ? "Where to?" : "Destination city";
   }
 
   /** Cities whose name contains `text` (word starts first, then by importance), at most `limit`. */
@@ -720,11 +721,13 @@ export class Panel {
       h(
         "div",
         { class: "intro" },
-        h("h2", { tabindex: "-1" }, "Where can you go by train and bus?"),
+        h("h2", { tabindex: "-1" }, "Plan a journey by train and bus"),
         h(
-          "p",
-          null,
-          "Direct trains and buses, and connections with changes: tap a city to see every place you can reach without changing, pick a second city for its timetable, then select a departure to see all its stops and the onward connections from each.",
+          "ol",
+          { class: "steps" },
+          h("li", null, h("b", null, "From"), " – type a departure city above, or tap one on the map"),
+          h("li", null, h("b", null, "To"), " – pick a destination: direct or with changes, we find the connections"),
+          h("li", null, "Pick a departure to see every stop and the onward connections"),
         ),
         h(
           "ul",
@@ -752,6 +755,7 @@ export class Panel {
     const dests = [...r.dests.values()].sort(byImportance);
     const count = `${dests.length} direct destination${dests.length === 1 ? "" : "s"}`;
     const out: Node[] = station !== undefined ? [this.header(stationName(n, station), `${count} from this station · ${c.name}`)] : [this.header(c.name, count)];
+    out.push(h("p", { class: "guide" }, icon("arrow", 14), " Now pick a destination", h("span", { class: "muted" }, " – in the list, on the map, or type it in To")));
     out.push(this.xferSummary(x));
     if (c.stations.length > 1) out.push(this.stationsLine(city, station, stationDeps));
     const xd = x.status === "off" ? [] : [...x.dests].sort(byImportance);
