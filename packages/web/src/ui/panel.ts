@@ -708,6 +708,8 @@ export class Panel {
   // ---- views ------------------------------------------------------------------
 
   private focusHeading = false;
+  /** Today's departures that have left are listed (the "earlier" link was used); reset with the view (see show). */
+  private showPast = false;
 
   show(v: View): void {
     if (v.kind === "loading" && this.lastKind !== "intro" && this.lastKind !== "") {
@@ -717,6 +719,8 @@ export class Panel {
     this.viewCleanup?.();
     this.viewCleanup = null;
     this.body.removeAttribute("aria-busy");
+    // another view (or the same kind for another place or day): its own collapsed past departures
+    if (v.kind !== "loading" && viewKey(v) !== this.lastKey) this.showPast = false;
     const content = this.view(v);
     this.body.replaceChildren(...content);
     this.sheet.dataset.view = v.kind;
@@ -1247,6 +1251,8 @@ export class Panel {
       return out;
     }
     const nowUtc = Date.now();
+    const isToday = v.date === v.today && !cont;
+    let marked = false;
     const groups = journeyGroups(v.rows, n);
     const cityName = (c: number) => n.cities[c]?.name ?? "";
     const row = (r: JourneyRow, g: JourneyGroup<JourneyRow>) => {
@@ -1254,6 +1260,9 @@ export class Panel {
       const first = j.legs[0]!, last = j.legs[j.legs.length - 1]!;
       const depStation = first.stations[first.board]!, arrStation = last.stations[last.alight]!;
       const mins = Math.round((j.arrUtc - j.depUtc) / 60000);
+      const past = j.depUtc < nowUtc;
+      const isNext = isToday && !past && !marked;
+      if (isNext) marked = true;
       const changes: Node[] = [];
       for (let i = 1; i < j.legs.length; i++) {
         const p = j.legs[i - 1]!, l = j.legs[i]!;
@@ -1293,7 +1302,7 @@ export class Panel {
       const sameEnds = g.rows.every((o) => o.journey.legs[0]!.stations[o.journey.legs[0]!.board] === depStation && o.journey.legs[o.journey.legs.length - 1]!.stations[o.journey.legs[o.journey.legs.length - 1]!.alight] === arrStation);
       return h(
         "li",
-        { class: j.depUtc < nowUtc ? "past" : "", "data-hl": `j:${v.rows.indexOf(r)}` },
+        { class: `${past ? "past" : ""}${isNext ? " is-next" : ""}`.trim(), "data-hl": `j:${v.rows.indexOf(r)}` },
         h(
           "button",
           {
@@ -1352,7 +1361,7 @@ export class Panel {
           if (g.stay) tags.unshift(h("span", { class: "jr-stay" }, icon("seat", 14), k ? " Stay on board" : ` Stay on board to ${b.name}`));
           return h(
             "li",
-            { class: g.stay ? "jr-group is-stay" : "jr-group", "data-hl": `g:${g.key}` },
+            { class: `jr-group${g.stay ? " is-stay" : ""}${isToday && g.rows.every((r) => r.journey.depUtc < nowUtc) ? " all-past" : ""}`, "data-hl": `g:${g.key}` },
             h("div", { class: "jr-head" }, h("span", { class: "tt-line jr-legs" }, tags), h("span", { class: "jr-sum" }, sum)),
             h("ol", { class: "tt-list jr-list" }, g.rows.map((r) => row(r, g))),
           );
@@ -1376,7 +1385,9 @@ export class Panel {
       );
       list.append(more);
     }
-    out.push(list);
+    const shownRows = shown.flatMap((g) => g.rows);
+    const note = isToday ? this.collapsePast(list, shownRows.filter((r) => r.journey.depUtc < nowUtc).length, shownRows.length, "journey") : null;
+    out.push(...(note ? [note] : []), list);
     out.push(h("p", { class: "hint" }, `Times are local. Grouped by the trains or buses taken and where to change; per option the departures not beaten by a later one arriving no later. Changes include the ${byWords(v.settings.changeBy)} between stations${groups.some((g) => g.stay) ? "; staying on board needs no time to change" : ""}. ${cont ? "Select a journey to add it." : "Select a journey for its legs and stops."}`));
     return out;
   }
@@ -1559,14 +1570,14 @@ export class Panel {
       return out;
     }
     const nowUtc = Date.now();
+    const isToday = v.date === v.today;
     let marked = false;
-    out.push(
-      h(
+    const ttList = h(
         "ol",
         { class: "tt-list", "aria-label": `Departures ${a.name} to ${b.name}` },
         v.deps.map((d) => {
           const past = d.depUtc < nowUtc;
-          const isNext = !past && !marked && v.date === v.today;
+          const isNext = !past && !marked && isToday;
           if (isNext) marked = true;
           const meta: (Node | string)[] = [];
           if (d.startStation !== null) meta.push(h("span", null, `from ${stationName(n, d.startStation)}`));
@@ -1596,11 +1607,44 @@ export class Panel {
             ),
           );
         }),
+    );
+    const note = isToday ? this.collapsePast(ttList, v.deps.filter((d) => d.depUtc < nowUtc).length, v.deps.length, "departure") : null;
+    out.push(...(note ? [note] : []), ttList);
+    out.push(h("p", { class: "hint" }, "Times are local. Select a departure to see all its stops and the connections from each."));
+    return out;
+  }
+
+  /**
+   * Today's departures that have left (`past` of the list's rows, `n` of them) are collapsed behind "Show N earlier …"
+   * (`noun`: "departure" / "journey"): the list gets `hide-past` and the link first. When every row has left nothing is
+   * hidden and a note says so, with a way to tomorrow. Returns the note to put above the list (or null); mutates `list`.
+   */
+  private collapsePast(list: HTMLElement, n: number, total: number, noun: string): HTMLElement | null {
+    if (!n) return null;
+    if (n >= total) {
+      return h("p", { class: "auto-note", role: "status" }, icon("info", 15), " All of today's departures have left. ", h("button", { type: "button", class: "link", onclick: () => this.actions.shiftDate(1) }, "Tomorrow"));
+    }
+    if (this.showPast) return null;
+    list.classList.add("hide-past");
+    const item = h("li", { class: "tt-earlier" });
+    item.append(
+      h(
+        "button",
+        {
+          type: "button",
+          class: "link small",
+          onclick: () => {
+            this.showPast = true;
+            list.classList.remove("hide-past");
+            item.remove();
+            list.querySelector<HTMLElement>("li.past .tt-row:not(:disabled)")?.focus();
+          },
+        },
+        `Show ${n} earlier ${noun}${n === 1 ? "" : "s"}`,
       ),
     );
-    out.push(h("p", { class: "hint" }, "Times are local. Select a departure to see all its stops and the connections from each."));
-    queueMicrotask(() => this.body.querySelector(".is-next")?.scrollIntoView({ block: "nearest" }));
-    return out;
+    list.prepend(item);
+    return null;
   }
 
   /** "Search all transport modes" when modes are hidden at the top (null: all are on). A one-off: not remembered. */
