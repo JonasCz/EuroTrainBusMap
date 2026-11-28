@@ -159,7 +159,7 @@ export interface JourneyRow {
 }
 
 export interface PanelActions {
-  state: { city?: number; station?: string; dest?: number; filters: Filters; legs: Leg[]; extend?: number };
+  state: { city?: number; station?: string; dest?: number; filters: Filters; legs: Leg[]; extend?: number; xfer: TransferSettings };
   set(patch: Record<string, unknown>, opts?: { replace?: boolean }): void;
   clickCity(id: number): void;
   clickStation(id: number, city: number, name: string): void;
@@ -896,7 +896,7 @@ export class Panel {
     if (c.stations.length > 1) out.push(this.stationsLine(city, station, stationDeps));
     const xd = x.status === "off" ? [] : [...x.dests].sort(byImportance);
     if (!dests.length && !xd.length) {
-      out.push(h("p", { class: "pad muted" }, x.status === "loading" ? "No direct services from here with the selected modes." : "No services from here with the selected modes."));
+      out.push(h("div", { class: "empty pad" }, h("p", { class: "muted" }, x.status === "loading" ? "No direct services from here with the selected modes." : "No services from here with the selected modes."), emptyActions(this.modesBtn())));
       return out;
     }
     type Row = { city: number; minutes: number; cats: number; via?: number; level?: number };
@@ -1217,13 +1217,31 @@ export class Panel {
       return out;
     }
     if (!v.rows.length) {
+      const text = cont
+        ? `No journey to ${b.name} with up to ${connWord(k)} after arriving in ${a.name} at ${fmtTime(arrived!.arrUtc, originTz)} (${rules}).`
+        : `No journey with up to ${connWord(k)} on ${formatDateShort(v.date)} (${rules}).`;
+      const st = this.actions.state;
+      const nextDay = addDays(v.date, 1);
       out.push(
         h(
-          "p",
-          { class: "pad muted" },
-          cont
-            ? `No journey to ${b.name} with up to ${connWord(k)} after arriving in ${a.name} at ${fmtTime(arrived!.arrUtc, originTz)} (${rules}).`
-            : `No journey with up to ${connWord(k)} on ${formatDateShort(v.date)} (${rules}).`,
+          "div",
+          { class: "empty pad" },
+          h("p", { class: "muted" }, text),
+          v.direct && v.nextDirect?.length
+            ? h(
+                "p",
+                { class: "next-runs" },
+                "Next direct runs: ",
+                v.nextDirect.map((d, i) => [i ? ", " : "", h("button", { type: "button", class: "link", onclick: () => this.actions.set({ date: d }, { replace: true }) }, formatDateShort(d))]),
+              )
+            : null,
+          emptyActions(
+            !cont && nextDay <= lastDate(n.cal) && actionBtn(`Try ${v.date === v.today ? "tomorrow" : formatDateShort(nextDay)}`, () => this.actions.shiftDate(1)),
+            v.settings.maxWait !== null && actionBtn("Allow any wait within the day", () => this.actions.set({ xfer: { ...st.xfer, maxWait: null } }, { replace: true })),
+            v.settings.minTransfer > 10 && actionBtn("Allow 10 min changes", () => this.actions.set({ xfer: { ...st.xfer, minTransfer: 10 } }, { replace: true })),
+            this.modesBtn(),
+          ),
+          h("p", null, h("button", { type: "button", class: "link small", onclick: () => this.openTransfers(v.settings) }, "Change the transfer settings…")),
         ),
       );
       return out;
@@ -1515,7 +1533,7 @@ export class Panel {
     if (v.hasService && v.canSearch) out.push(this.seg(false));
     out.push(this.dateBar(v.date, v.today, v.serviceDays));
     if (!v.hasService) {
-      out.push(h("p", { class: "pad muted" }, `No direct service between ${a.name} and ${b.name} with the selected modes.`));
+      out.push(h("div", { class: "empty pad" }, h("p", { class: "muted" }, `No direct service between ${a.name} and ${b.name} with the selected modes.`), emptyActions(this.modesBtn())));
       return out;
     }
     if (!v.deps.length) {
@@ -1524,7 +1542,7 @@ export class Panel {
           "div",
           { class: "empty pad" },
           h("p", null, v.inHorizon ? `No direct departures on ${formatDateShort(v.date)}.` : `${formatDateShort(v.date)} is outside the timetable period (${formatDateShort(n.cal.startDate)} – ${formatDateShort(lastDate(n.cal))}).`),
-          v.canSearch && v.inHorizon ? emptyActions(h("button", { type: "button", class: "btn btn--primary", onclick: () => this.actions.set({ allJourneys: true }, { replace: true }) }, `Search journeys with changes on ${formatDateShort(v.date)}`)) : null,
+          v.canSearch && v.inHorizon ? emptyActions(actionBtn(`Search journeys with changes on ${formatDateShort(v.date)}`, () => this.actions.set({ allJourneys: true }, { replace: true }))) : null,
           v.next.length
             ? h(
                 "p",
@@ -1583,6 +1601,12 @@ export class Panel {
     out.push(h("p", { class: "hint" }, "Times are local. Select a departure to see all its stops and the connections from each."));
     queueMicrotask(() => this.body.querySelector(".is-next")?.scrollIntoView({ block: "nearest" }));
     return out;
+  }
+
+  /** "Search all transport modes" when modes are hidden at the top (null: all are on). A one-off: not remembered. */
+  private modesBtn(): HTMLElement | null {
+    const f = this.actions.state.filters;
+    return f.cats !== ALL_CATS ? actionBtn("Search all transport modes", () => this.actions.set({ filters: { ...f, cats: ALL_CATS } }, { replace: true })) : null;
   }
 
   /** The `Direct | All journeys` control of a pair with direct service (all: the journeys with changes are shown). */
@@ -2317,7 +2341,13 @@ function viewKey(v: View): string {
 /** The buttons under an empty state's text (the first is the primary one). */
 function emptyActions(...buttons: (HTMLElement | null | false)[]): HTMLElement | null {
   const b = buttons.filter((x): x is HTMLElement => !!x);
+  b[0]?.classList.add("btn--primary");
   return b.length ? h("div", { class: "empty-actions" }, b) : null;
+}
+
+/** A button of an empty state's actions. */
+function actionBtn(label: string, onclick: () => void): HTMLElement {
+  return h("button", { type: "button", class: "btn", onclick }, label);
 }
 
 function connWord(k: number): string {
