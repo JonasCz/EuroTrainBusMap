@@ -29,6 +29,8 @@ export interface SearchMsg {
   params: SearchParams;
   /** reach: corridors already drawn as direct lines (not drawn again as lines with changes) */
   exclude?: Int32Array;
+  /** reach: no map lines (a preview listed in the panel only) */
+  noLines?: boolean;
 }
 export type ToWorker = InitMsg | SearchMsg;
 
@@ -177,7 +179,7 @@ async function search(msg: SearchMsg): Promise<void> {
         chunks: [...loaded], loadMs: Math.round(loadMs), searchMs: Math.round(searchMs), events: s.events,
       });
       // then the map lines of the rounds so far (slower: line files, GeoJSON)
-      if (s.rounds >= 2) {
+      if (s.rounds >= 2 && !msg.noLines) {
         const t2 = performance.now();
         await Promise.all([...loaded].map(loadLines));
         if (msg.id !== latest) return;

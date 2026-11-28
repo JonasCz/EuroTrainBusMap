@@ -313,3 +313,33 @@ describe("edits recorded in history entries", () => {
     expect(entryOf({ etbm: { redo: { text: "x" } } })).toEqual({});
   });
 });
+
+describe("journeys of a direct pair in the URL (view=journeys)", () => {
+  it("round-trips and needs a destination", () => {
+    const s = parseHash(net, "#from=paris&to=lyon&view=journeys&date=2026-11-30");
+    expect(s.allJourneys).toBe(true);
+    expect(toHash(net, s)).toBe("#from=paris&to=lyon&view=journeys&date=2026-11-30");
+    expect(parseHash(net, "#from=paris&view=journeys").allJourneys).toBeUndefined();
+    expect(parseHash(net, "#from=paris&to=paris&view=journeys").allJourneys).toBeUndefined();
+    expect(parseHash(net, "#from=paris&to=lyon").allJourneys).toBeUndefined();
+    expect(toHash(net, { ...parseHash(net, "#from=paris"), allJourneys: true })).toBe("#from=paris");
+  });
+
+  it("goes with the pair, but survives the date, the legs and a swap that names it", () => {
+    const s = parseHash(net, "#from=paris&to=lyon&view=journeys");
+    expect(applyPatch(s, { date: "2026-11-30" }).allJourneys).toBe(true);
+    expect(applyPatch(s, { legs: [], station: undefined }).allJourneys).toBe(true);
+    expect(applyPatch(s, { dest: undefined }).allJourneys).toBeUndefined();
+    expect(applyPatch(s, { city: 1, dest: 0 }).allJourneys).toBeUndefined();
+    expect(applyPatch(s, { city: 1, dest: 0, allJourneys: true }).allJourneys).toBe(true);
+    expect(applyPatch(s, { dest: 0 }).allJourneys).toBeUndefined();
+    expect(applyPatch(s, { dest: 1 }).allJourneys).toBe(true); // the same value
+    expect(applyPatch(s, { allJourneys: undefined }).allJourneys).toBeUndefined();
+  });
+
+  it("keeps the journeys list under a picked journey (Back returns to it)", () => {
+    const s = parseHash(net, "#from=paris&to=lyon&view=journeys&legs=4.20261019.1.3&trip=1");
+    expect(s.allJourneys).toBe(true);
+    expect(applyPatch(s, upPatch(s)!).allJourneys).toBe(true);
+  });
+});

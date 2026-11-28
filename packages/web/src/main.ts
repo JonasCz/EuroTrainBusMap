@@ -55,7 +55,7 @@ async function main(): Promise<void> {
     if (t.closest("dialog")) return;
     const typing = t.closest("input, textarea, select, [contenteditable]") !== null;
     if (e.key === "Escape") {
-      if (t.id !== "search") app?.back();
+      if (!t.closest(".od")) app?.back();
       return;
     }
     if (typing || !(e.ctrlKey || e.metaKey) || e.altKey) return;

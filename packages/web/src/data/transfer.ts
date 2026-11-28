@@ -103,7 +103,7 @@ export class TransferClient {
    * Reach with changes: `onRound` gets the cumulative result after every round (round 1 = direct trips on the
    * day). Resolves after the last round, or when a newer search supersedes this one.
    */
-  async reach(params: SearchParams, exclude: Iterable<number>, onRound: (r: ReachRound) => void, onLines: (l: ReachLines) => void, label = ""): Promise<void> {
+  async reach(params: SearchParams, exclude: Iterable<number>, onRound: (r: ReachRound) => void, onLines: (l: ReachLines) => void, label = "", noLines = false): Promise<void> {
     const w = await this.start();
     const id = this.nextId++;
     const t0 = performance.now();
@@ -117,7 +117,7 @@ export class TransferClient {
       };
       this.send(
         w,
-        { type: "reach", id, params, exclude: Int32Array.from(exclude) },
+        { type: "reach", id, params, exclude: Int32Array.from(exclude), ...(noLines ? { noLines } : {}) },
         (m) => {
           if (m.type === "error") {
             this.settle(id);
@@ -125,7 +125,7 @@ export class TransferClient {
           } else if (m.type === "round") {
             last = m;
             onRound(m);
-            if (m.done && m.round < 2) finish();
+            if (m.done && (m.round < 2 || noLines)) finish();
           } else if (m.type === "lines") {
             onLines(m);
             if (m.done) finish(m.ms);

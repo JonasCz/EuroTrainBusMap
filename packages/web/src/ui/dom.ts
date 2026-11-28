@@ -33,6 +33,9 @@ const ICONS: Record<string, string> = {
   prev: "M15 5l-7 7 7 7",
   next: "M9 5l7 7-7 7",
   swap: "M7 7h11l-3-3M17 17H6l3 3",
+  swapv: "M8 4v16l-3-3M16 20V4l3 3",
+  locate: "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 2v3M12 19v3M2 12h3M19 12h3",
+  history: "M12 7v5l3 2M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z",
   walk: "M13.5 2.8a1.7 1.7 0 1 1 0 3.4 1.7 1.7 0 0 1 0-3.4zM9.5 21l2.2-6.2 2.8 2.7V21M12.5 14.5l-1-5.5M7.5 12.5l1.3-3.3 2.7-.2 2.3 3.2 2.7 1",
   // bicycle, side view: two wheels, diamond frame, saddle and handlebar
   bike: "M2.3 16.5a3.2 3.2 0 1 0 6.4 0 3.2 3.2 0 1 0-6.4 0zM15.3 16.5a3.2 3.2 0 1 0 6.4 0 3.2 3.2 0 1 0-6.4 0zM5.5 16.5 9 9.5h7l2.5 7M9 9.5l3 7H5.5M12 16.5l4-7M7.5 7h3M9 7v2.5M16 9.5l-1-3h2.3",

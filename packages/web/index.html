@@ -18,11 +18,22 @@
           <svg class="logo" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 18C8 18 9 6 13 6s5 6 7 6" fill="none" stroke="var(--cat-1)" stroke-width="3" stroke-linecap="round"/><path d="M4 20c5 0 6-10 10-10s4 4 6 4" fill="none" stroke="var(--cat-2)" stroke-width="3" stroke-linecap="round"/><circle cx="13" cy="7" r="2.6" fill="var(--surface)" stroke="var(--text)" stroke-width="1.6"/></svg>
           <h1>EuroTrainBusMap</h1>
         </div>
-        <div class="search" role="search">
-          <svg class="icon search-icon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
-          <input id="search" type="search" placeholder="Search a city…" autocomplete="off" spellcheck="false"
-            role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="search-list" aria-label="Search a city" />
-          <ul id="search-list" role="listbox" hidden></ul>
+        <div class="od" role="search" aria-label="Journey">
+          <label class="od-field" data-end="from">
+            <span class="od-label">From</span>
+            <input id="search" class="od-input" type="text" inputmode="search" enterkeyhint="next" placeholder="Departure city" autocomplete="off" spellcheck="false" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="od-list" />
+            <button type="button" class="od-clear" aria-label="Clear departure" tabindex="-1" hidden>×</button>
+          </label>
+          <label class="od-field" data-end="to">
+            <span class="od-label">To</span>
+            <input id="search-to" class="od-input" type="text" inputmode="search" enterkeyhint="go" placeholder="Destination city" autocomplete="off" spellcheck="false" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="od-list" />
+            <button type="button" class="od-clear" aria-label="Clear destination" tabindex="-1" hidden>×</button>
+          </label>
+          <button type="button" class="icon-btn od-swap" aria-label="Swap departure and destination" title="Swap departure and destination" disabled>
+            <svg class="icon icon-v" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M8 4v16l-3-3M16 20V4l3 3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <svg class="icon icon-h" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M7 7h11l-3-3M17 17H6l3 3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+          <ul id="od-list" role="listbox" aria-label="Cities" hidden></ul>
         </div>
         <div class="chips" role="group" aria-label="Transport modes"></div>
       </header>
