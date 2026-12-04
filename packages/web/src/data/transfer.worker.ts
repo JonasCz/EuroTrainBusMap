@@ -165,7 +165,8 @@ async function search(msg: SearchMsg): Promise<void> {
   let loadMs = 0, searchMs = 0;
   while (!s.done) {
     const t0 = performance.now();
-    await ensure(s.boardCities());
+    // the chunks of the cities with arrivals tell their neighbours a walk away, whose chunks load next
+    for (let n = -1, cs = s.boardCities(); cs.length !== n; n = cs.length, cs = s.boardCities()) await ensure(cs);
     loadMs += performance.now() - t0;
     if (msg.id !== latest) return; // superseded
     const t1 = performance.now();
@@ -210,7 +211,7 @@ scope.onmessage = (e) => {
       ...(msg.index.brands ? { brands: msg.index.brands } : {}),
       cal,
     };
-    store = new TtStore(msg.stationCity.length);
+    store = new TtStore(msg.stationCity.length, msg.stationCity);
     chunkOfCity = cityChunks(msg.index);
     return;
   }

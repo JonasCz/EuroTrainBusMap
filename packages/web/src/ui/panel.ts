@@ -1,5 +1,5 @@
 /** Side panel (desktop) / bottom sheet (mobile): search, mode chips and content views. */
-import { CAVEAT_FLAGS, CYCLE_BUFFER_MIN, CYCLE_MAX_MIN, CYCLE_M_PER_MIN, Cat, StopLimit, TransitMode, WALK_MAX_MIN, changeAt, changeOf, distanceM, transitModeLabel, walkDistanceM, walkMinutes, type ChangeBy } from "@etbm/shared";
+import { CAVEAT_FLAGS, CROSS_PREFER_MIN, CROSS_WALK_MAX_MIN, CYCLE_BUFFER_MIN, CYCLE_MAX_MIN, CYCLE_M_PER_MIN, Cat, StopLimit, TransitMode, WALK_MAX_MIN, changeAt, changeOf, distanceM, transitModeLabel, walkDistanceM, walkMinutes, type ChangeBy } from "@etbm/shared";
 import { cityTransit } from "../data/load.ts";
 import { cityTz, slugify, stationName, type Net } from "../data/net.ts";
 import { addDays, formatDateShort, lastDate } from "../logic/calendar.ts";
@@ -1036,6 +1036,28 @@ export class Panel {
     );
   }
 
+  /**
+   * The connection options of a pair's journeys (changes, minimum transfer, maximum wait, how to change between
+   * stations) with the pencil that opens the settings dialog.
+   */
+  private pairSettings(x: TransferSettings): HTMLElement {
+    const rules = `Up to ${connWord(x.transfers)} · min. ${x.minTransfer} min to change${x.maxWait === null ? ", same day" : `, max. ${fmtWait(x.maxWait)} wait`} · ${byWords(x.changeBy)} between stations`;
+    return h(
+      "div",
+      { class: "xfer pair-xfer" },
+      h(
+        "div",
+        { class: "xfer-line" },
+        h("div", { class: "xfer-text" }, h("span", { class: "xfer-rules muted small" }, rules)),
+        h(
+          "button",
+          { type: "button", class: "icon-btn xfer-edit", "aria-label": "Connection options", title: "Connection options: changes, minimum transfer time, maximum wait and walking, cycling or local transport between stations", onclick: () => this.openTransfers(x) },
+          icon("edit", 16),
+        ),
+      ),
+    );
+  }
+
   /** Settings dialog of connections with changes. */
   private openTransfers(cur: TransferSettings): void {
     document.querySelector("dialog.xfer-dialog")?.remove();
@@ -1125,6 +1147,11 @@ export class Panel {
               { class: "small muted" },
               "Transit: by metro, tram, suburban rail (RER, S-Bahn) or a direct local bus where that beats walking, timed from the local timetables for the hour of the arrival: the slowest case within that hour, so a bus every 20 minutes late in the evening counts the full 20 minutes of waiting, with the walk to and from the stops and changes of line. Where nothing runs at that hour (at night), or a city has no such data, the change is walked.",
             ),
+            h(
+              "p",
+              { class: "small muted" },
+              `Neighbouring towns (Hendaye – Irun): rail and coach stations up to a ${CROSS_WALK_MAX_MIN} min walk apart are combined too, on foot or by bike. Where a local train or bus between them arrives within ${CROSS_PREFER_MIN} min of the walk, Walk and Cycle show the walk, Transit the local train or bus.`,
+            ),
           ),
           h("div", { class: "xfer-field" }, h("label", { class: "xfer-label", for: "xfer-wait" }, "Maximum waiting time"), wait),
           h("p", { class: "small muted" }, "Destinations are searched for the travel day shown under the count; direct destinations are those served on any day."),
@@ -1169,6 +1196,7 @@ export class Panel {
           : `No direct service · searching journeys with up to ${connWord(k)}…`;
     const out: Node[] = [this.header(title, sub, { back: true })];
     if (v.direct && !cont) out.push(this.seg(true));
+    out.push(this.pairSettings(v.settings));
     // searched with more connections than set: why, and with how many
     if (v.auto !== undefined && !cont && v.direct) {
       out.push(
@@ -1276,7 +1304,9 @@ export class Panel {
         const sa = p.stations[p.alight]!, sb = l.stations[l.board]!;
         const wait = Math.round((l.depUtc - p.arrUtc) / 60000);
         const at = cityName(n.ctx.stationCity[sb]!);
-        const many = g.cities.length > 1 ? ` in ${at}` : "";
+        // walking across to a neighbouring city (Hendaye → Irun)
+        const atA = cityName(n.ctx.stationCity[sa]!), where = atA !== at ? `${atA} → ${at}` : `in ${at}`;
+        const many = g.cities.length > 1 ? ` ${where}` : "";
         const walk = r.legs[i]?.walk, by = r.legs[i]?.by, bike = by === "bike", km = walkKm(n, sa, sb, "");
         const country = n.cities[n.ctx.stationCity[sb]!]?.country ?? "";
         const tl = by === "transit" ? transitModeLabel(r.legs[i]?.modes ?? 0, country) : "";
@@ -1293,10 +1323,10 @@ export class Panel {
                 )
               : h(
                   "span",
-                  { class: "jr-walk", title: `Change in ${at}: ${bike ? "cycle" : "walk"} from ${stationName(n, sa)} to ${stationName(n, sb)}${walk !== undefined ? ` (about ${walk} min${km ? `, ${km}` : ""} ${bike ? "by bike" : "on foot"}; ${fmtDuration(wait)} between the trains)` : ""}` },
+                  { class: "jr-walk", title: `Change ${where}: ${bike ? "cycle" : "walk"} from ${stationName(n, sa)} to ${stationName(n, sb)}${walk !== undefined ? ` (about ${walk} min${km ? `, ${km}` : ""} ${bike ? "by bike" : "on foot"}; ${fmtDuration(wait)} between the trains)` : ""}` },
                   `${fmtDuration(wait)} change${many} · `,
                   icon(bike ? "bike" : "walk", 13),
-                  ` ${walk !== undefined ? `${walk} min ` : ""}${shortStationName(stationName(n, sa), at)} → ${shortStationName(stationName(n, sb), at)}`,
+                  ` ${walk !== undefined ? `${walk} min ` : ""}${shortStationName(stationName(n, sa), atA)} → ${shortStationName(stationName(n, sb), at)}`,
                 ),
         );
       }
@@ -1347,8 +1377,11 @@ export class Panel {
             if (i) {
               const st = g.stations[i - 1];
               const city = cityName(g.cities[i - 1]!);
-              const place = st && st.arr === st.dep ? stationName(n, st.dep) : city;
-              tags.push(h("span", { class: "jr-sep", "aria-hidden": "true" }, icon("next", 12)), h("span", { class: "jr-via", title: st && st.arr === st.dep ? stationName(n, st.dep) : `Change in ${city}` }, place), h("span", { class: "jr-sep", "aria-hidden": "true" }, icon("next", 12)));
+              // walking across from a neighbouring city (Hendaye → Irun)
+              const from = st && n.ctx.stationCity[st.arr] !== n.ctx.stationCity[st.dep] ? cityName(n.ctx.stationCity[st.arr]!) : null;
+              const place = st && st.arr === st.dep ? stationName(n, st.dep) : from ? `${from} → ${city}` : city;
+              const title = st && st.arr === st.dep ? stationName(n, st.dep) : from ? `Change from ${from} to ${city} on foot or by bike` : `Change in ${city}`;
+              tags.push(h("span", { class: "jr-sep", "aria-hidden": "true" }, icon("next", 12)), h("span", { class: "jr-via", title }, place), h("span", { class: "jr-sep", "aria-hidden": "true" }, icon("next", 12)));
             }
             const info = r0.legs[i]?.info;
             const cat = r0.journey.legs[i]!.cat;

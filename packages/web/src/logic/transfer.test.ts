@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { Cat, TransitMode, decodeTtChunk, encodeTtChunk, type TtPatternIn } from "@etbm/shared";
 import { buildCalIndex, encodeMask } from "./calendar.ts";
-import { TransferSearch, TtStore, type SearchParams, type TtNet } from "./transfer.ts";
+import { TransferSearch, TtStore, preferCrossChanges, type CrossLeg, type SearchParams, type TtNet } from "./transfer.ts";
 
 // 2026-10-20 is a Tuesday; Europe/Berlin is on CEST (UTC+2)
 const DATE = "2026-10-20";
@@ -391,5 +391,131 @@ describe("journeys: route options", () => {
     expect(reach("walk", all40)).toBe(0);
     expect(reach("transit", all40)).toBe(2);
     expect(reach("transit", Array.from({ length: 24 }, (_, k) => (k === 8 ? 80 : 90)))).toBe(0);
+  });
+});
+
+describe("walking across to a neighbouring city", () => {
+  // O origin; H (station 1) and I (stations 2, 3) neighbouring cities, a 30 min walk H 1 → I 3; N target.
+  // Brands: 1 TGV, 2 Euskotren (the local train H → I), 3 Renfe
+  const C3: Record<string, number[]> = { O: [0], H: [1], I: [2, 3], N: [4] };
+  const nm = Object.keys(C3);
+  const id = (n: string) => nm.indexOf(n);
+  const sc = new Int32Array(5).fill(-1);
+  nm.forEach((n, i) => C3[n]!.forEach((s) => (sc[s] = i)));
+  const net3: TtNet = { stationCity: sc, cityStations: (c) => C3[nm[c]!]!, cityTz: nm.map(() => "Europe/Berlin"), timezones: ["Europe/Berlin"], brands: ["", "TGV", "Euskotren", "Renfe"], cal };
+  const TGV = 1, EUSKO = 2, RENFE = 3;
+  const b = (brand: number, p: TtPatternIn): TtPatternIn => ({ ...p, brand });
+  const tgv = b(TGV, pat(Cat.LongDistance, [[0, 0], [1, 240]], [h(8)])); // O 08:00 → H 12:00
+  const eusko = (start: number) => b(EUSKO, pat(Cat.Regional, [[1, 0], [2, 10]], [start])); // H → I 2, 10 min
+  const renfe = (start: number) => b(RENFE, pat(Cat.LongDistance, [[3, 0], [4, 300]], [start])); // I 3 → N, 5 h
+  const fmt = (u: number) => new Date(u).toISOString().slice(11, 16);
+  const search = (pats: TtPatternIn[], over: Partial<SearchParams> = {}, cross: number | null = 30, chunks = 1) => {
+    // the walks: I 2 – I 3 (5 min, same city) and the walk across H 1 – I 3
+    const walk: [number, number, number][] = [[2, 3, 5], ...(cross === null ? [] : [[1, 3, cross] as [number, number, number]])];
+    const st = new TtStore(5, sc);
+    if (chunks === 1) st.addChunk(decodeTtChunk(encodeTtChunk({ patterns: pats, walk, transit: [] })));
+    const s = new TransferSearch(st, net3, { origin: id("O"), target: id("N"), date: DATE, cats: 15, transfers: 2, minTransfer: 10, maxWait: null, ...over });
+    if (chunks === 1) while (!s.done) s.round();
+    else {
+      // the trunk (TGV, Renfe) first, the chunk with the walks and the local train once a round boards in H
+      const trunk = pats.filter((p) => p.brand !== EUSKO);
+      st.addChunk(decodeTtChunk(encodeTtChunk({ patterns: trunk, walk: [], transit: [] })));
+      let local = false;
+      while (!s.done) {
+        for (let n = -1, cs = s.boardCities(); cs.length !== n; n = cs.length, cs = s.boardCities()) {
+          if (!local && cs.includes(id("H"))) {
+            local = true;
+            st.addChunk(decodeTtChunk(encodeTtChunk({ patterns: pats.filter((p) => p.brand === EUSKO), walk, transit: [] })));
+          }
+        }
+        s.round();
+      }
+    }
+    return s.journeys().map((j) => `${fmt(j.depUtc)}-${fmt(j.arrUtc)} ${j.legs.map((l) => l.brand).join(" ")}`);
+  };
+  // times in UTC (CEST − 2 h): O 06:00 → H 10:00
+  it("walks across to the neighbouring city to change", () => {
+    // H 12:00 + 30 min walk: the 12:30 Renfe from I (the local train at 12:30 + 10 min change would only make the 12:50)
+    expect(search([tgv, renfe(h(12, 30))])).toEqual(["06:00-15:30 TGV Renfe"]);
+    // without the walk across only the local train
+    expect(search([tgv, eusko(h(12, 15)), renfe(h(12, 50))], {}, null)).toEqual(["06:00-15:50 TGV Euskotren Renfe"]);
+    // a walk across is never a transit ride: the cities only change on foot (or by bike)
+    expect(search([tgv, renfe(h(12, 30))], { changeBy: "transit" })).toEqual(["06:00-15:30 TGV Renfe"]);
+    // the walk takes no leg: one change is enough
+    expect(search([tgv, renfe(h(12, 30))], { transfers: 1 })).toEqual(["06:00-15:30 TGV Renfe"]);
+    // a 30 min walk is too slow for the 12:25
+    expect(search([tgv, renfe(h(12, 25))])).toEqual([]);
+  });
+  it("finds the walk when the neighbour's chunk loads after the arrival city's", () => {
+    expect(search([tgv, renfe(h(12, 30))], {}, 30, 2)).toEqual(["06:00-15:30 TGV Renfe"]);
+  });
+  it("prefers the walk with 'walk' when it arrives within 15 min of the local train", () => {
+    // a 40 min walk: local train H 12:15 → I 12:25, + 10 min: the 12:35 Renfe (17:35); walking: the 12:45 (17:45), 10 min later
+    const pats = [tgv, eusko(h(12, 15)), renfe(h(12, 35)), renfe(h(12, 45))];
+    expect(search(pats, {}, 40)).toEqual(["06:00-15:45 TGV Renfe"]);
+    // by bike (a 13 min ride) the 12:35 too
+    expect(search(pats, { changeBy: "bike" }, 40)).toEqual(["06:00-15:35 TGV Renfe"]);
+    // 20 min later: both
+    const later = [tgv, eusko(h(12, 15)), renfe(h(12, 35)), renfe(h(12, 55))];
+    expect(search(later, {}, 40)).toEqual(["06:00-15:35 TGV Euskotren Renfe", "06:00-15:55 TGV Renfe"]);
+  });
+  it("prefers the local train with 'transit' when it arrives within 15 min of the walk", () => {
+    // the same Renfe either way (12:40): walking has one change fewer, the train is still preferred
+    expect(search([tgv, eusko(h(12, 15)), renfe(h(12, 40))], { changeBy: "transit" })).toEqual(["06:00-15:40 TGV Euskotren Renfe"]);
+    // the walk makes an earlier Renfe, 10 min earlier: the train
+    const pats = [tgv, eusko(h(12, 25)), renfe(h(12, 30)), renfe(h(12, 45))];
+    expect(search(pats, { changeBy: "transit" })).toEqual(["06:00-15:45 TGV Euskotren Renfe"]);
+    // the walk 30 min earlier: the walk (one change fewer and faster, so the train is not offered)
+    const much = [tgv, eusko(h(12, 40)), renfe(h(12, 30)), renfe(h(13))];
+    expect(search(much, { changeBy: "transit" })).toEqual(["06:00-15:30 TGV Renfe"]);
+    // the train 20 min faster than the walk: the train (with 'walk' both, see above)
+    const faster = [tgv, eusko(h(12, 15)), renfe(h(12, 35)), renfe(h(12, 55))];
+    expect(search(faster, { changeBy: "transit" }, 40)).toEqual(["06:00-15:35 TGV Euskotren Renfe"]);
+    // no local train: the walk is the fallback
+    expect(search([tgv, renfe(h(12, 40))], { changeBy: "transit" })).toEqual(["06:00-15:40 TGV Renfe"]);
+    // with 'walk' the same Renfe by walking
+    expect(search([tgv, eusko(h(12, 15)), renfe(h(12, 40))])).toEqual(["06:00-15:40 TGV Renfe"]);
+  });
+});
+
+describe("preferCrossChanges", () => {
+  // stations: 0 origin, 1 Hendaye (city 1), 2 Irun (city 2), 3 Donostia (city 3), 4 target (city 4)
+  const cityOf = (s: number) => s;
+  const linked = (a: number, b: number) => (a === 1 && b === 2) || (a === 2 && b === 1);
+  const leg = (key: string, stations: number[], cat: number = Cat.Regional): CrossLeg => ({ key, trip: key, stations, board: 0, alight: stations.length - 1, cat });
+  const tgv = leg("tgv", [0, 1], Cat.LongDistance);
+  type J = { name: string; legs: CrossLeg[]; arr: number };
+  const run = (js: J[], by: "walk" | "transit") => preferCrossChanges(js, (j) => j.legs, (j) => j.arr, by, cityOf, linked).map((j) => j.name);
+  it("compares a walk with a local train running on through the neighbouring city", () => {
+    // the Euskotren Hendaye → Irun → Donostia, or a walk to Irun and an earlier Euskotren from there, the same arrival
+    const ride = { name: "ride", legs: [tgv, leg("eusko-h", [1, 2, 3]), leg("alsa", [3, 4], Cat.Coach)], arr: 600 };
+    const walk = { name: "walk", legs: [tgv, leg("eusko-i", [2, 3]), leg("alsa", [3, 4], Cat.Coach)], arr: 600 };
+    expect(run([ride, walk], "walk")).toEqual(["walk"]);
+    expect(run([ride, walk], "transit")).toEqual(["ride"]);
+    const icRide = { name: "ride", legs: [tgv, leg("ic", [1, 2, 4], Cat.LongDistance)], arr: 600 };
+    const icWalk = { name: "walk", legs: [tgv, { ...leg("ic", [1, 2, 4], Cat.LongDistance), key: "ic-from-2", board: 1 }], arr: 600 };
+    expect(run([icRide, icWalk], "walk")).toEqual(["ride"]);
+    // the one not preferred 20 min faster: both
+    expect(run([ride, { ...walk, arr: 580 }], "transit")).toEqual(["ride", "walk"]);
+    expect(run([{ ...ride, arr: 580 }, walk], "walk")).toEqual(["ride", "walk"]);
+    // the preferred one faster: only it
+    expect(run([ride, { ...walk, arr: 620 }], "transit")).toEqual(["ride"]);
+  });
+  it("leaves alone the vehicle the walk catches and long-distance trains running through", () => {
+    // walking to Irun to board the same train there: never
+    const ride = { name: "ride", legs: [tgv, leg("ic", [1, 2, 4])], arr: 600 };
+    const walk = { name: "walk", legs: [tgv, { ...leg("ic", [1, 2, 4]), key: "ic-from-2", board: 1 }], arr: 600 };
+    expect(run([ride, walk], "walk")).toEqual(["ride"]);
+    expect(run([ride, walk], "transit")).toEqual(["ride"]);
+    const icRide = { name: "ride", legs: [tgv, leg("ic", [1, 2, 4], Cat.LongDistance)], arr: 600 };
+    const icWalk = { name: "walk", legs: [tgv, { ...leg("ic", [1, 2, 4], Cat.LongDistance), key: "ic-from-2", board: 1 }], arr: 600 };
+    expect(run([icRide, icWalk], "walk")).toEqual(["ride"]);
+    // a long-distance train through Irun is no local ride to Irun
+    const ic = { name: "ic", legs: [tgv, leg("ic2", [1, 2, 4], Cat.LongDistance)], arr: 600 };
+    const walk2 = { name: "walk", legs: [tgv, leg("alvia", [2, 4], Cat.LongDistance)], arr: 605 };
+    expect(run([ic, walk2], "walk")).toEqual(["ic", "walk"]);
+    // … but one ending there is
+    const toIrun = { name: "ter", legs: [tgv, leg("ter", [1, 2], Cat.LongDistance), leg("alvia", [2, 4], Cat.LongDistance)], arr: 600 };
+    expect(run([toIrun, walk2], "walk")).toEqual(["walk"]);
   });
 });

@@ -28,6 +28,21 @@ export const WALK_MAX_MIN = 120;
 export const WALK_MAX_M = ((WALK_MAX_MIN - WALK_BUFFER_MIN) * WALK_M_PER_MIN) / WALK_DETOUR;
 
 /**
+ * Longest walk between stations of two *different* (neighbouring) cities, minutes (≈ 2.4 km straight): a border pair
+ * such as Hendaye – Irun, where walking across is often as fast as the local train between them. Kept well below
+ * WALK_MAX_MIN so suburbs and villages are not all linked to each other.
+ */
+export const CROSS_WALK_MAX_MIN = 45;
+/** Straight-line distance of the longest walk between stations of two cities, metres (≈ 2420 m). */
+export const CROSS_WALK_MAX_M = ((CROSS_WALK_MAX_MIN - WALK_BUFFER_MIN) * WALK_M_PER_MIN) / WALK_DETOUR;
+/**
+ * "Similar" arrival, minutes: a journey that walks between two neighbouring cities and one that rides a local train or bus
+ * between them instead (otherwise the same up to there) arriving within this of each other – the one the transfer setting
+ * prefers is shown (walk / bike: the walk, transit: the ride; see preferCrossChanges in the web app).
+ */
+export const CROSS_PREFER_MIN = 15;
+
+/**
  * Cycling pace including stops at junctions and traffic lights, metres per minute (14 km/h). Measured average
  * urban cycling speeds: about 15–15.5 km/h in Copenhagen (City of Copenhagen, Bicycle Account), 14.4 km/h in
  * Amsterdam and 16.9 km/h in Arnhem (Fietsersbond national cycling survey, 2017); many studies assume 15 km/h.

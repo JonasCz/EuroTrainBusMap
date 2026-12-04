@@ -27,6 +27,7 @@ import {
   type Trip,
   type CatBit,
   TRANSFER_MAX_M,
+  CROSS_WALK_MAX_MIN,
   StopLimit,
   COVERAGE_ID,
 } from "@etbm/shared";
@@ -38,6 +39,7 @@ import type { CliArgs } from "./cli.ts";
 import { BBOX, loadPlaces, loadVillages } from "./geonames.ts";
 import { adoptStationNames, assignStations, chooseCityName, foldKey, matchVillage, resolveSatellites, townFromStopName, type Place } from "./core/cities.ts";
 import { describeStation, mergeStations, walkMinutes, type StopIn } from "./core/stations.ts";
+import { crossCityWalks } from "./core/crosswalk.ts";
 import { normalizeStopName, sanitizeName } from "./core/names.ts";
 import { MaskStore, getBit, newMask, popcount, setBit } from "./core/calendar.ts";
 import { isoToEpochDay, tzOffsetMinutes, validTz } from "./core/time.ts";
@@ -1257,6 +1259,29 @@ export async function runBuild(ctx: BuildCtx): Promise<void> {
   // offered up to WALK_MAX_MIN ≈ 2 h) gets a transfer, stored as walking minutes (the web app derives the cycling
   // minutes and applies the cap of the chosen mode, see packages/shared/src/walk.ts); farther pairs have none
   const maxWalk = TRANSFER_MAX_M;
+  // walks between rail / coach stations of two neighbouring cities (Hendaye – Irun, ≤ 45 min, core/crosswalk.ts):
+  // stored with the transfers of both cities
+  const crossByCity = new Map<number, [number, number, number][]>();
+  {
+    const used = stationsByCity.flat();
+    const pairs = crossCityWalks(
+      used.map((s) => ({ lon: stations[s]!.lon, lat: stations[s]!.lat, city: usedCity[stations[s]!.city]!, ok: (stationCats[s]! & ~Cat.Bus) !== 0 })),
+    );
+    const push = (c: number, t: [number, number, number]) => {
+      let l = crossByCity.get(c);
+      if (!l) crossByCity.set(c, (l = []));
+      l.push(t);
+    };
+    for (const [i, j, m] of pairs) {
+      const a = used[i]!, b = used[j]!, ca = usedCity[stations[a]!.city]!, cb = usedCity[stations[b]!.city]!;
+      const sa = usedStation[a]!, sb = usedStation[b]!;
+      for (const c of [ca, cb]) {
+        push(c, [sa, sb, m]);
+        push(c, [sb, sa, m]);
+      }
+    }
+    log(`transfers: ${pairs.length} walks between stations of neighbouring cities (≤ ${CROSS_WALK_MAX_MIN} min)`);
+  }
   let totalBytes = 0;
   const sizes: { city: string; bytes: number }[] = [];
   let fileCount = 0;
@@ -1367,6 +1392,7 @@ export async function runBuild(ctx: BuildCtx): Promise<void> {
         const d = haversine(a.lon, a.lat, b.lon, b.lat);
         if (d <= maxWalk) transfers.push([usedStation[stIds[i]!]!, usedStation[stIds[j]!]!, walkMinutes(d)]);
       }
+    for (const t of crossByCity.get(c) ?? []) transfers.push(t);
     const anyRail = stIds.some((s) => stations[s]!.rail);
     const cf: CityFile = { city: c, routes: rOut, patterns: pOut, patternTz: pTz, trips: tOut, transfers, minTransfer: anyRail ? 5 : 3 };
     const transit = transitByCity.get(c);

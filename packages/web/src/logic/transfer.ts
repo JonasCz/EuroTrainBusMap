@@ -7,6 +7,8 @@
  * boards, at every city reached in round r, every trip leaving one of the city's stations after an arrival
  * there: no earlier than the transfer time (the minimum transfer time at the same station; between two stations
  * of the city the walk – or, with `changeBy` "bike", the bike ride – between them, see packages/shared/src/walk.ts,
+ * and from a rail / coach station to one of a neighbouring city at most a 45 min walk away (Hendaye → Irun: the walk or
+ * ride, never by transit; CROSS_WALK_MAX_MIN),
  * and at least the minimum transfer time; with "transit" the walk or, where faster at the hour of the arrival, the
  * ride by metro / tram / suburban rail or local bus, see packages/shared/src/transit.ts; stations too far apart for the mode, or
  * without a transfer in the chunks, have no transfer) and no later
@@ -19,7 +21,7 @@
  * The search is resumable round by round, so the caller can load the chunks of the cities where the next
  * round changes (`boardCities`) before running it.
  */
-import { Grow, StopLimit, TRANSIT_STRIDE, changeAt, changeMinutes, transitMinutes, weekdayOf, type ChangeBy, type TtChunk } from "@etbm/shared";
+import { CROSS_PREFER_MIN, Cat, Grow, StopLimit, TRANSIT_STRIDE, changeAt, changeMinutes, transitMinutes, weekdayOf, type ChangeBy, type TtChunk } from "@etbm/shared";
 import { addDays, dayNumber, runsOnDay, type CalIndex } from "./calendar.ts";
 import { serviceTimeToUtc, wallToUtc } from "./tz.ts";
 
@@ -69,8 +71,16 @@ export class TtStore {
   /** transit pairs: key → chunk index * 2^24 + offset of the pair in that chunk's `transit` */
   private transit = new Map<number, number>();
   private board: { start: Int32Array; ref: Int32Array; stop: Int32Array } | null = null;
+  /** walks between stations of two different cities (CROSS_WALK_MAX_MIN, Hendaye – Irun): station → stations of other cities */
+  private cross = new Map<number, number[]>();
+  /** city → the neighbouring cities it has such a walk to */
+  private crossCity = new Map<number, Set<number>>();
 
-  constructor(readonly nStations: number) {}
+  /** `stationCity` (station → city) tells the walks between two cities apart; without it there are none. */
+  constructor(
+    readonly nStations: number,
+    private readonly stationCity?: ArrayLike<number>,
+  ) {}
 
   get patterns(): number {
     return this.refP.n;
@@ -87,12 +97,41 @@ export class TtStore {
       this.refTripBase.push(this.nTrips);
       this.nTrips += c.pTrip[p + 1]! - c.pTrip[p]!;
     }
+    const sc = this.stationCity;
     for (let i = 0; i < c.walk.length; i += 3) {
-      this.walk.set(c.walk[i]! * 1048576 + c.walk[i + 1]!, c.walk[i + 2]!);
+      const a = c.walk[i]!, b = c.walk[i + 1]!, k = a * 1048576 + b;
+      const known = this.walk.has(k);
+      this.walk.set(k, c.walk[i + 2]!);
+      if (known || !sc) continue;
+      const ca = sc[a] ?? -1, cb = sc[b] ?? -1;
+      if (ca < 0 || cb < 0 || ca === cb) continue;
+      for (const [x, y, cx, cy] of [[a, b, ca, cb], [b, a, cb, ca]] as const) {
+        let l = this.cross.get(x);
+        if (!l) this.cross.set(x, (l = []));
+        l.push(y);
+        let m = this.crossCity.get(cx);
+        if (!m) this.crossCity.set(cx, (m = new Set()));
+        m.add(cy);
+      }
     }
     const tr = c.transit ?? new Int32Array(0);
     for (let i = 0; i < tr.length; i += TRANSIT_STRIDE) this.transit.set(tr[i]! * 1048576 + tr[i + 1]!, ci * 16777216 + i);
     this.board = null;
+  }
+
+  /** Stations of other cities a walk away from station s (CROSS_WALK_MAX_MIN), undefined without any. */
+  crossStations(s: number): readonly number[] | undefined {
+    return this.cross.get(s);
+  }
+
+  /** Neighbouring cities with a walk between their stations and one of `city` (in the chunks loaded so far). */
+  crossCities(city: number): ReadonlySet<number> | undefined {
+    return this.crossCity.get(city);
+  }
+
+  /** Every city → its neighbouring cities a walk away. */
+  crossLinks(): ReadonlyMap<number, ReadonlySet<number>> {
+    return this.crossCity;
   }
 
   /** Stored walking minutes between two stations of a city (may exceed the walking cap, see walk.ts), undefined beyond range. */
@@ -283,9 +322,34 @@ export class TransferSearch {
     return this.rounds >= this.maxRounds;
   }
 
-  /** Cities where the next round boards (the origin for round 1). */
+  /**
+   * Cities where the next round boards (the origin for round 1): the cities with arrivals and, once their chunks are
+   * loaded, the neighbouring cities a walk away (Hendaye → Irun). Load until the list stops growing (see run).
+   */
   boardCities(): number[] {
-    return this.rounds === 0 ? [this.params.origin] : [...this.groups.keys()];
+    if (this.rounds === 0) return [this.params.origin];
+    const out = new Set(this.groups.keys());
+    for (const c of this.groups.keys()) for (const x of this.store.crossCities(c) ?? []) if (x !== this.params.origin) out.add(x);
+    return [...out];
+  }
+
+  /**
+   * Stations where arrivals in `city` can board: the city's own and those of neighbouring cities a walk away from one
+   * of them (not the origin's: no way back).
+   */
+  private boardStations(city: number): ArrayLike<number> {
+    const own = this.net.cityStations(city);
+    if (!this.store.crossCities(city)) return own;
+    const out = Array.from(own);
+    const seen = new Set(out);
+    const sc = this.net.stationCity;
+    for (let i = 0; i < own.length; i++)
+      for (const t of this.store.crossStations(own[i]!) ?? []) {
+        if (seen.has(t) || sc[t] === this.params.origin) continue;
+        seen.add(t);
+        out.push(t);
+      }
+    return out;
   }
 
   /** Total events stored so far (memory / progress indicator). */
@@ -295,7 +359,7 @@ export class TransferSearch {
 
   async run(load: (cities: number[]) => Promise<void>, onRound?: (r: number) => void): Promise<void> {
     while (!this.done) {
-      await load(this.boardCities());
+      for (let n = -1, cs = this.boardCities(); cs.length !== n; n = cs.length, cs = this.boardCities()) await load(cs);
       this.round();
       onRound?.(this.rounds);
     }
@@ -523,7 +587,7 @@ export class TransferSearch {
         const all: Arrivals = { time, dep0, lim, evs, eg, rmq: new RangeMax(dep0, W === null ? lim : null) };
         // arrivals without the stations too far from a departure station to walk (cached by the excluded set)
         const views = new Map<string, Arrivals>();
-        const stations = this.net.cityStations(city);
+        const stations = this.boardStations(city);
         // transfer minutes from each group's station to the departure station (Infinity: too far to walk), and with
         // "transit" the transit transfer of the pair (its minutes depend on the time of the arrival)
         const xg = new Float64Array(groups.length);
@@ -763,7 +827,8 @@ export class TransferSearch {
    * (cities whose patterns lead to the target, ignoring times).
    *
    * Results: per brand sequence the Pareto set over (later departure, earlier arrival), equal ones by the longest
-   * change; of journeys at the same times with the same modes and change cities one; a journey is dropped when one
+   * change; of journeys at the same times with the same modes and change cities one; of a walk across to a neighbouring
+   * city and a ride there arriving alike the one the setting prefers (preferCrossChanges); a journey is dropped when one
    * with fewer changes and no other brand departs no earlier and arrives no later, or when it takes more than twice
    * the fastest journey + 1 h.
    */
@@ -778,6 +843,7 @@ export class TransferSearch {
     // legs needed from a city to the target (time-independent; 255 = more than R − 1)
     const dist = new Uint8Array(this.nCities).fill(255);
     dist[target] = 0;
+    const links = store.crossLinks();
     for (let m = 1; m < R; m++) {
       for (let ref = 0; ref < nRef; ref++) {
         const c = chunks[rc[ref]!]!, p = rp[ref]!;
@@ -793,6 +859,8 @@ export class TransferSearch {
           if (city >= 0 && dist[city]! > m) dist[city] = m;
         }
       }
+      // a walk to a neighbouring city takes no leg
+      for (const [x, ys] of links) for (const y of ys) if (dist[y]! === m && dist[x]! > m) dist[x] = m;
     }
     const ok = (r: number, city: number) => city >= 0 && city !== P.origin && dist[city]! <= R - r;
     // per round: last stop (pattern index) of a pattern where an event may be stored; -1 none, -2 not computed
@@ -815,15 +883,17 @@ export class TransferSearch {
       }
       return v;
     };
-    // route options: (previous option, brand, mode) interned; brands of an option, sorted and unique, as a string
+    // route options: (previous option, brand, mode, walked across from a neighbouring city) interned; brands of an option,
+    // sorted and unique, as a string. Walking across is an option of its own, so the walk and the local train it competes
+    // with both reach the target (preferCrossChanges picks)
     const keys = new Map<number, number>();
     const kLegs = new Grow(), kSet: string[] = [""], kList: number[][] = [[]];
     kLegs.push(0);
-    const keyOf = (prev: number, ref: number): number => {
+    const keyOf = (prev: number, ref: number, across = false): number => {
       const c = chunks[rc[ref]!]!, p = rp[ref]!;
       // without brands in the data (version 1) the mode stands for the brand
       const brand = this.net.brands ? c.pBrand[p]! : -c.pCat[p]!;
-      const h = (prev * 2097152 + brand + 16) * 16 + c.pCat[p]!;
+      const h = ((prev * 2097152 + brand + 16) * 16 + c.pCat[p]!) * 2 + (across ? 1 : 0);
       let k = keys.get(h);
       if (k === undefined) {
         k = kLegs.n;
@@ -914,7 +984,7 @@ export class TransferSearch {
           }
           const xg = new Float64Array(groups.length);
           const tg: ({ arr: Int32Array; off: number } | undefined)[] = new Array(groups.length);
-          const stations = this.net.cityStations(city);
+          const stations = this.boardStations(city);
           for (let si = 0; si < stations.length; si++) {
             const s2 = stations[si]!;
             if (s2 >= store.nStations || B.start[s2] === B.start[s2 + 1]) continue;
@@ -925,6 +995,8 @@ export class TransferSearch {
               if (xg[gi] !== Infinity || tg[gi]) near++;
             }
             if (!near) continue;
+            // a station of a neighbouring city: walked across
+            const across = sc[s2] !== city;
             for (let e = B.start[s2]!; e < B.start[s2 + 1]!; e++) {
               const ref = B.ref[e]!, i = B.stop[e]!;
               const c = chunks[rc[ref]!]!, p = rp[ref]!;
@@ -967,7 +1039,7 @@ export class TransferSearch {
                     }
                     if (hiK < 0 || g.lim[hiK]! < d) continue;
                     const best = g.rmq.argmax(lowerBound(g.lim, 0, hiK + 1, d), hiK);
-                    add(ref, t, t0, dd, i, g.dep0[best]!, g.evs[best]!, keyOf(g.key, ref));
+                    add(ref, t, t0, dd, i, g.dep0[best]!, g.evs[best]!, keyOf(g.key, ref, across));
                   }
                 }
               }
@@ -1025,6 +1097,25 @@ export class TransferSearch {
       // the first leg stays on board the trip the journey arrives on
       const stay = !!ride && ev.ref.a[y] === ride.ref && ev.trip.a[y] === ride.t && ev.dd.a[y] === ride.dd && ev.board.a[y] === ride.stop;
       fin.push({ x, key: ev.key.a[x]!, dep0: ev.dep0.a[x]!, arr: ev.time.a[x]!, wait, stay });
+    }
+    // walking across to a neighbouring city or riding there: the one the setting prefers when they arrive alike (first,
+    // as the rules below would let the walk – one change fewer, or a longer change – beat the ride whatever the setting)
+    const finLegs = (f: (typeof fin)[number]): CrossLeg[] => {
+      const out: CrossLeg[] = [];
+      for (let y = f.x; y >= 0; y = ev.prev.a[y]!) {
+        const { c, p } = store.ref(ev.ref.a[y]!);
+        const board = ev.board.a[y]!, alight = ev.alight.a[y]!;
+        const trip = `${ev.ref.a[y]}|${ev.trip.a[y]}|${ev.dd.a[y]}`;
+        out.unshift({ key: `${trip}|${board}|${alight}`, trip, stations: c.stStation.subarray(c.pStop[p]!, c.pStop[p + 1]!), board, alight, cat: c.pCat[p]! });
+      }
+      return out;
+    };
+    // the journeys left out for the one preferred to them (they still beat slower ones with more changes below)
+    const outFor = new Map<(typeof fin)[number], (typeof fin)[number][]>();
+    if (store.crossLinks().size) {
+      const pref = preferCrossChanges(fin, finLegs, (f) => f.arr, P.changeBy ?? "walk", cityOf, (x, y) => !!store.crossCities(x)?.has(y), CROSS_PREFER_MIN, outFor);
+      fin.length = 0;
+      fin.push(...pref);
     }
     // per brand sequence (whatever the change cities; staying on board apart): later departure first, a journey is kept
     // when it arrives earlier than every one departing no earlier; of equal ones the one with the longest change
@@ -1087,6 +1178,12 @@ export class TransferSearch {
           if (lo > 0 && st.minArr[lo - 1]! <= f.arr) return false;
         }
       }
+      // likewise a journey left out for a preferred one (a walk across for the local train), except for that one
+      const own = new Set(brands);
+      for (const [d, wins] of outFor) {
+        if (d.stay || kLegs.a[d.key]! >= legs || d.dep0 < f.dep0 || d.arr > f.arr || wins.includes(f)) continue;
+        if (kSet[d.key]!.split(",").every((b) => own.has(b))) return false;
+      }
       return true;
     });
     this.options = kept
@@ -1127,6 +1224,93 @@ export class TransferSearch {
       arrUtc: (this.t0 + base + c.stArr[k0 + alight]!) * 60000,
     };
   }
+}
+
+/** A leg as preferCrossChanges sees it: the same `key` for the same ride (trip, boarding and alighting stop), the same `trip` for the same vehicle. */
+export interface CrossLeg {
+  key: string;
+  trip: string;
+  stations: ArrayLike<number>;
+  board: number;
+  alight: number;
+  cat: number;
+}
+
+/**
+ * Between two neighbouring cities a walk apart (Hendaye – Irun) a journey can walk across, or ride a local train / bus
+ * that runs through there; the search finds both. Two journeys are compared when they are the same up to there (the
+ * same legs before), one walking across from city X to city Y and the other boarding in X a leg that alights in Y or –
+ * a regional train or local bus – runs on through Y (the Euskotren Hendaye → Irun → Donostia), not the vehicle the
+ * walk catches. When they arrive within `tol` (minutes, CROSS_PREFER_MIN) of each other only the one the setting
+ * prefers is kept: with "walk" (or "bike") the walk, with "transit" the ride. Otherwise both stay (with "transit" the
+ * walk is then the fallback: no local service in time, or a much slower one). A walk to board the vehicle the other journey
+ * rides through there anyway is always left out. `arr`: arrival in minutes. `beatenBy`, if
+ * given, receives every dropped item with the items preferred to it.
+ */
+export function preferCrossChanges<T>(
+  items: T[],
+  legsOf: (t: T) => CrossLeg[],
+  arr: (t: T) => number,
+  by: ChangeBy,
+  cityOf: (station: number) => number,
+  linked: (a: number, b: number) => boolean,
+  tol = CROSS_PREFER_MIN,
+  beatenBy?: Map<T, T[]>,
+): T[] {
+  // per place (the legs before and the city walked or ridden to): arrivals and the vehicle taken from there
+  type Alt = { arr: number; trip: string; q: number };
+  const walks = new Map<string, Alt[]>(), rides = new Map<string, Alt[]>();
+  /** every vehicle boarded in X running through Y (long-distance trains and coaches too) */
+  const passes = new Map<string, Alt[]>();
+  const mine: { walks: [string, string][]; rides: [string, string][] }[] = [];
+  const note = (m: Map<string, Alt[]>, k: string, a: Alt) => {
+    const l = m.get(k);
+    if (l) l.push(a);
+    else m.set(k, [a]);
+  };
+  const through = Cat.LongDistance | Cat.Coach;
+  items.forEach((t, q) => {
+    const legs = legsOf(t), a = arr(t);
+    const own: (typeof mine)[number] = { walks: [], rides: [] };
+    mine[q] = own;
+    let prefix = "";
+    legs.forEach((l, i) => {
+      if (i > 0) {
+        const p = legs[i - 1]!;
+        const from = cityOf(l.stations[l.board]!), at = cityOf(p.stations[p.alight]!);
+        if (at !== from) {
+          const k = `${prefix}>${from}`;
+          own.walks.push([k, l.trip]);
+          note(walks, k, { arr: a, trip: l.trip, q });
+        } else {
+          const seen = new Set<number>();
+          for (let s = l.board + 1; s <= l.alight; s++) {
+            const y = cityOf(l.stations[s]!);
+            if (y === from || seen.has(y) || !linked(from, y)) continue;
+            seen.add(y);
+            const k = `${prefix}>${y}`;
+            note(passes, k, { arr: a, trip: l.trip, q });
+            if (s < l.alight && l.cat & through) continue;
+            own.rides.push([k, l.trip]);
+            note(rides, k, { arr: a, trip: l.trip, q });
+          }
+        }
+      }
+      prefix += `${l.key};`;
+    });
+  });
+  const winners = (list: [string, string][], other: Map<string, Alt[]>, a: number) =>
+    list.flatMap(([k, trip]) => (other.get(k) ?? []).filter((o) => o.trip !== trip && o.arr <= a + tol).map((o) => items[o.q]!));
+  // walking ahead to board the vehicle the other journey stays on (or boards before)
+  const sameVehicle = (list: [string, string][]) =>
+    list.flatMap(([k, trip]) => (passes.get(k) ?? []).filter((o) => o.trip === trip).map((o) => items[o.q]!));
+  const walkFirst = by !== "transit";
+  return items.filter((t, q) => {
+    const same = sameVehicle(mine[q]!.walks);
+    const w = same.length ? same : walkFirst ? winners(mine[q]!.rides, walks, arr(t)) : winners(mine[q]!.walks, rides, arr(t));
+    if (w.length) beatenBy?.set(t, w);
+    return !w.length;
+  });
 }
 
 /** Arrival events: station, time, origin departure, previous event (−1: first leg), pattern ref, trip, day offset, boarding / alighting stop, route option. */

@@ -298,7 +298,9 @@ export interface CityFile {
    * Walking transfer minutes between stations of this city (`walkMinutes`, packages/shared/src/walk.ts):
    * [fromStation, toStation, minutes][], every pair within `TRANSFER_MAX_M` (walking or cycling range; the web
    * app applies the cap of the chosen mode, `changeMinutes`, so minutes may exceed `WALK_MAX_MIN`); a pair missing
-   * here is too far apart and has no transfer. Same-station minimum is `minTransfer`.
+   * here is too far apart and has no transfer. Same-station minimum is `minTransfer`. Also the walks between a rail /
+   * coach station of this city and one of a neighbouring city within `CROSS_WALK_MAX_M` (Hendaye – Irun; stored in
+   * both cities' files), so a change may walk across to the next city.
    */
   transfers: [number, number, number][];
   /**

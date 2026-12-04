@@ -209,7 +209,8 @@ Pipeline in short:
    - **Connections with changes** (`logic/transfer.ts`, worker `data/transfer.worker.ts`, client `data/transfer.ts`; URL
      `changes=1|2`, `mintransfer=<min>`, `wait=<min>|day`, written only when they differ from the defaults 0 / 10 / same day; the
      minimum transfer and maximum wait are also remembered in localStorage). The city panel shows "{n} direct destinations", then
-     "{m} destinations with 1 same-day connection" (and with 2) with a pencil that opens the settings dialog: number of connections
+     "{m} destinations with 1 same-day connection" (and with 2) with a pencil that opens the settings dialog (the journeys of a city pair
+     show the same options as a line with a pencil under the title, `Panel.pairSettings`): number of connections
      (0 = direct only, the default; 1; 2), minimum transfer time (at the same station; a change between two stations of a city takes at
      least the walk between them, `CityFile.transfers`), walk, cycle or local transport between stations (URL `xfer=bike` /
      `xfer=transit`, remembered too; see the walking and transit transfers below) and maximum waiting time (1–12 h or "same day":
@@ -294,6 +295,24 @@ Pipeline in short:
        number per pair; the ETL stores pairs up to `TRANSFER_MAX_M` (the cycling range; walking minutes above 120 are only
        used by bike). That is 194 k pairs instead of 156 k: +0.1 MB (1.2 %) of gzipped transfer chunks, +1.2 MB (0.1 %) of
        city shards; search times unchanged.
+     - **Walking across to a neighbouring city** (`packages/etl/src/core/crosswalk.ts`, `CROSS_WALK_MAX_MIN` in walk.ts): cities are
+       the unit of a change, so a border pair such as Hendaye – Irun (two cities, ≈ 2 km between the stations) used to need the
+       local train between them (Euskotren, a leg of its own) even where walking is as fast once the change is counted. Every pair
+       of rail / coach stations of two different cities within a 45 min walk (≈ 2.4 km straight; local bus stops are left out so
+       suburbs and villages are not all linked) is stored with the transfers of *both* cities (`CityFile.transfers` and the
+       transfer chunks of both). The search boards, after an arrival in a city, also at the stations of its neighbours a walk
+       away (`boardStations`; their chunks load once the arrival city's chunk names them, `boardCities` is called until it stops
+       growing), the walk takes no leg (the legs-to-target pass carries a neighbour's distance over) and is never a transit
+       ride. Walking across is a route option of its own, so the walk and the local train it competes with both reach the
+       target, and `preferCrossChanges` keeps the one the setting prefers when they arrive within 15 min of each other
+       (`CROSS_PREFER_MIN`): of two journeys with the same legs up to there, one walking from X to Y and one riding a leg from X
+       that ends in Y or – a regional train or local bus, not the vehicle the walk catches – runs on through Y, "Walk" /
+       "Cycle" keep the walk and "Transit" the ride; otherwise both stay (with "Transit" the walk is the fallback: no local
+       service in time, or one much slower). A walk left out for the ride still beats slower journeys with more changes. Hendaye
+       SNCF → Irun is a 38 min walk (Ficoba-Irun, Euskotren, 14 min); Bordeaux → Madrid, Tue 15 Dec, live data with these two
+       pairs added: "Walk" shows TER → Hendaye 09:15, walk, Regional Irun 12:49 → Madrid 22:07 instead of the Euskotren 11:04
+       to Irun, "Transit" the Euskotren; search time unchanged (1.6–1.9 s). The journeys list reads "Hendaye → Irún" for such
+       a change.
      - **Transit transfers** ("Transit" in the settings, URL `xfer=transit`; `packages/shared/src/transit.ts`, ETL
        `packages/etl/src/urban/transit.ts` + `transit-extract.ts`, local buses `bus-transfer.ts`, both merged by
        `transit-transfers.ts`): a change between stations by metro, tram, light rail, suburban rail (RER, S-Bahn, Overground)

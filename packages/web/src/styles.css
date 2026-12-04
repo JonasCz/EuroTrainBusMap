@@ -2617,3 +2617,7 @@ dialog::backdrop {
   font-weight: 650;
   background: color-mix(in srgb, var(--cat-4) 16%, var(--surface));
 }
+/* the connection options of a pair's journeys */
+.pair-xfer .xfer-text {
+  padding-top: 8px;
+}
