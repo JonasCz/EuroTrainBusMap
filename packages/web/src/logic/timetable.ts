@@ -222,7 +222,7 @@ export function pairRuns(cf: CityFile, ctx: NetCtx, f: Filters, dest: number, or
   const runs: TrackRun[] = [];
   for (const c of cands) {
     if (!prep.tripsByPattern[c.pattern]!.some((ti) => ctx.cal.anyDay[cf.trips[ti]![2]])) continue;
-    runs.push({ route: cf.routes[cf.patterns[c.pattern]!.route]!, tpd: patternTpd(cf, ctx, c.pattern), corridors: c.span, dests: [{ city: dest, hops: c.span.length }] });
+    runs.push({ route: cf.routes[cf.patterns[c.pattern]!.route]!, tpd: patternTpd(cf, ctx, c.pattern), pattern: c.pattern, corridors: c.span, dests: [{ city: dest, hops: c.span.length }] });
   }
   return runs;
 }

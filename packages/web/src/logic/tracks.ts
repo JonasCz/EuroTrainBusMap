@@ -61,6 +61,8 @@ export function itemsAt(index: TrackIndex, segs: Iterable<number>): Map<number, 
 export interface TrackRun extends TrackItem {
   route: Route;
   tpd: number;
+  /** the service pattern of the city file (timetable view: runs keyed per stopping pattern) */
+  pattern?: number;
   /** destination cities, each with the number of corridors ridden to get there (in travel order) */
   dests: { city: number; hops: number }[];
 }

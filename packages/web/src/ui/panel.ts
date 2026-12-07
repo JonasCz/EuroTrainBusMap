@@ -1720,7 +1720,7 @@ export class Panel {
           const depLocal = localDate(d.depUtc, originTz);
           return h(
             "li",
-            { class: `${past ? "past" : ""}${isNext ? " is-next" : ""}`, "data-hl": routeKey(d.route) },
+            { class: `${past ? "past" : ""}${isNext ? " is-next" : ""}`, "data-hl": patternKey(d.pattern) },
             h(
               "button",
               {
@@ -2475,9 +2475,12 @@ export function journeyGroups(rows: JourneyRow[], n: Net): JourneyGroup<JourneyR
   return groupJourneys(rows, (r) => r.journey, (r) => r.legs.map((l) => (l.info ? { route: l.info.route } : {})), n.ctx.stationCity);
 }
 
-/** `data-hl` of the departures of a route (timetable view). */
-export function routeKey(r: { cat: number; name: string }): string {
-  return `rt:${r.cat}:${r.name}`;
+/**
+ * `data-hl` of the departures of a stopping pattern (timetable view): hovering one shows the path that train takes,
+ * not every path of its route (trains of one route can take different lines).
+ */
+export function patternKey(pattern: number): string {
+  return `p:${pattern}`;
 }
 
 /**

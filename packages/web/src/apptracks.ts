@@ -16,7 +16,7 @@ import { corridorSegs } from "./map/features.ts";
 import type { MapView, TrackFocus, TrackHandler } from "./map/mapview.ts";
 import { h } from "./ui/dom.ts";
 import { routeDisplayName } from "./ui/format.ts";
-import { journeyGroups, routeKey, type JourneyRow, type Panel } from "./ui/panel.ts";
+import { journeyGroups, patternKey, type JourneyRow, type Panel } from "./ui/panel.ts";
 
 /** A view's tracks: the map handler plus the panel items (data-hl keys) hovered in the list. */
 export interface ViewTracks extends TrackHandler {
@@ -229,19 +229,19 @@ export function reachTracks(c: Ctx, runs: () => TrackRun[], pick: (city: number)
   });
 }
 
-/** Timetable view (direct services of a pair): the routes over a track; click opens the next of their departures. */
+/** Timetable view (direct services of a pair): the stopping patterns over a track; click opens the next of their departures. */
 export function pairTracks(c: Ctx, runs: () => TrackRun[], deps: Departure[], choose: (d: Departure) => void): ViewTracks {
   return runTracks(c, runs, {
     tail: false,
-    keys: (over) => [...new Set(over.map((r) => routeKey(r.route)))],
+    keys: (over) => [...new Set(over.map((r) => patternKey(r.pattern!)))],
     click: (over) => {
-      const keys = new Set(over.map((r) => routeKey(r.route)));
+      const pats = new Set(over.map((r) => r.pattern));
       const now = Date.now();
-      const mine = deps.filter((d) => keys.has(routeKey(d.route)));
+      const mine = deps.filter((d) => pats.has(d.pattern));
       const d = mine.find((x) => x.depUtc >= now) ?? mine[0];
       return d ? { label: `to open the ${fmtTime(d.depUtc, c.net.ctx.cityTz[c.net.ctx.stationCity[d.depStation]!] ?? "UTC")} departure`, run: () => choose(d) } : null;
     },
-    item: (key, all) => all.filter((r) => routeKey(r.route) === key).map((run) => ({ run, hops: run.corridors.length })),
+    item: (key, all) => all.filter((r) => r.pattern !== undefined && patternKey(r.pattern) === key).map((run) => ({ run, hops: run.corridors.length })),
   });
 }
 
