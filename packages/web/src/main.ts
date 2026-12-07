@@ -4,6 +4,7 @@ import { dataUrl, loadAttribution, loadDataSet, loadDetail, loadManifest } from 
 import { buildNet } from "./data/net.ts";
 import { MapView } from "./map/mapview.ts";
 import { mountAttribution } from "./ui/attribution.ts";
+import { h } from "./ui/dom.ts";
 import { Panel, type PanelActions } from "./ui/panel.ts";
 
 const mobile = matchMedia("(max-width: 719px)");
@@ -37,6 +38,12 @@ async function main(): Promise<void> {
     manifest.urban ?? null,
   );
 
+  // a spinner left of the attribution while the map loads tiles or draws
+  const footer = document.getElementById("attribution")!;
+  const busy = h("span", { class: "map-busy", role: "status", "aria-label": "Loading the map", title: "Loading the map…" });
+  footer.append(busy);
+  map.watchBusy((on) => (busy.hidden = !on));
+
   // core.json (cities) downloads while the map fetches basemap, glyphs and tiles; it is parsed
   // after the first network paint (or after 2 s at most)
   const ds = await loadDataSet(manifest, Promise.race([map.firstNetPaint, new Promise((r) => setTimeout(r, 2000))]));
@@ -46,7 +53,7 @@ async function main(): Promise<void> {
   map.attachNet(net);
   app = new App(net, map, panel, padding);
   panel.actions = app as unknown as PanelActions;
-  mountAttribution(document.getElementById("attribution")!, document.getElementById("sources") as HTMLDialogElement, () => loadAttribution(ds), manifest.generatedAt);
+  mountAttribution(footer, document.getElementById("sources") as HTMLDialogElement, () => loadAttribution(ds), manifest.generatedAt);
 
   // Esc: one view up; Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z (or Ctrl+Y): undo / redo an edit of the journey (not in text fields)
   addEventListener("keydown", (e) => {

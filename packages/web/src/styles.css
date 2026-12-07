@@ -1886,6 +1886,35 @@ button.jsched-opt:hover {
   color: inherit;
   font-size: inherit;
 }
+/* only the (hidden) spinner before the links are mounted */
+.attribution:not(:has(> :not([hidden]))) {
+  display: none;
+}
+.map-busy {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  margin-right: 6px;
+  vertical-align: -1px;
+  border: 1.5px solid color-mix(in srgb, currentColor 30%, transparent);
+  border-top-color: currentColor;
+  border-radius: 50%;
+  /* appears only when loading takes a moment, so quick redraws do not flicker it */
+  animation: map-busy-spin 0.8s linear infinite, map-busy-in 0.2s ease 0.25s both;
+}
+.map-busy[hidden] {
+  display: none;
+}
+@keyframes map-busy-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes map-busy-in {
+  from {
+    opacity: 0;
+  }
+}
 .attribution .sep {
   margin: 0 4px;
 }

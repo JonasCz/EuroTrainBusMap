@@ -23,6 +23,8 @@ export function mountAttribution(footer: HTMLElement, dialog: HTMLDialogElement,
     "Data sources",
   );
   footer.replaceChildren(
+    // the map's loading spinner (see main.ts) stays in front
+    ...footer.querySelectorAll(".map-busy"),
     h("a", { href: "https://www.openstreetmap.org/copyright", target: "_blank", rel: "noopener" }, "© OpenStreetMap contributors"),
     h("span", { class: "sep" }, "·"),
     h("a", { href: "https://www.naturalearthdata.com/", target: "_blank", rel: "noopener" }, "Natural Earth"),

@@ -299,6 +299,22 @@ export class MapView {
   }
 
   /** City or station under a screen point (with tolerance for touch). */
+  /**
+   * Calls `cb` with true while the map loads or draws something (tiles, sources, the style), false once it is idle:
+   * everything in view is loaded and drawn.
+   */
+  watchBusy(cb: (busy: boolean) => void): void {
+    let busy: boolean | null = null;
+    const set = (b: boolean) => {
+      if (b === busy) return;
+      busy = b;
+      cb(b);
+    };
+    set(!this.map.loaded());
+    this.map.on("dataloading", () => set(true));
+    this.map.on("idle", () => set(false));
+  }
+
   hitAt(p: maplibregl.Point): { kind: "city"; id: number } | { kind: "station"; id: number; city: number; name: string } | null {
     const f = this.featureAt(p);
     if (!f) return null;

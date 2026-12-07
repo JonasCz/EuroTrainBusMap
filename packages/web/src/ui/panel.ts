@@ -363,31 +363,68 @@ export class Panel {
     for (const end of ["from", "to"] as const) {
       const input = this.inputs[end];
       input.addEventListener("input", () => {
-        this.clears[end].hidden = !input.value;
+        this.syncClear(end);
         this.refresh(end);
       });
       // a field shows its committed place: focusing selects it, so typing replaces it
       input.addEventListener("focus", () => {
         this.activeEnd = end;
         if (this.names[end] && input.value === this.names[end]) input.select();
+        this.syncClear(end);
         this.refresh(end);
       });
       input.addEventListener("blur", () =>
         setTimeout(() => {
           if (document.activeElement === input) return;
           input.value = this.shownName(end);
-          this.clears[end].hidden = !input.value;
+          this.syncClear(end);
           if (this.activeEnd === end) this.closeList();
         }, 150),
       );
       input.addEventListener("keydown", (e) => this.onKey(end, e));
       const clear = this.clears[end];
+      // closing waits for the click: an X hidden on mousedown would let the click land on the field and focus it again
+      let closing = false;
       clear.addEventListener("mousedown", (e) => {
         e.preventDefault();
-        this.clear(end);
+        closing = this.dismissing(end);
+        if (!closing) this.clear(end);
+      });
+      clear.addEventListener("click", (e) => {
+        e.preventDefault();
+        if (closing) this.dismiss(end);
+        closing = false;
       });
     }
     this.swapBtn.addEventListener("click", () => this.actions.swap());
+  }
+
+  /**
+   * The X of a field: shown when it holds text; the To field shows it whenever it is focused, an empty one to dismiss
+   * the list (see dismiss).
+   */
+  private syncClear(end: End): void {
+    const input = this.inputs[end];
+    const btn = this.clears[end];
+    btn.hidden = !input.value && !(end === "to" && document.activeElement === input);
+    const close = this.dismissing(end);
+    btn.setAttribute("aria-label", close ? "Close the destination list" : end === "from" ? "Clear departure" : "Clear destination");
+    btn.title = close ? "Close" : "";
+  }
+
+  /** The To field's X closes the list (and drops typed text) instead of clearing a destination: none is set. */
+  private dismissing(end: End): boolean {
+    return end === "to" && this.actions?.state.dest === undefined;
+  }
+
+  /** Close the To field's list and leave the field: the map shows the departures from the departure city. */
+  private dismiss(end: End): void {
+    const input = this.inputs[end];
+    input.value = "";
+    this.pendingTo = undefined;
+    this.closeList();
+    input.blur();
+    this.syncClear(end);
   }
 
   /** What a field shows when not edited: the committed name (a destination picked before the departure counts). */
@@ -416,7 +453,7 @@ export class Panel {
         return;
       }
       input.value = this.shownName(end);
-      this.clears[end].hidden = !input.value;
+      this.syncClear(end);
       this.closeList();
       if (input.value) input.select();
     }
@@ -469,7 +506,7 @@ export class Panel {
       this.names[end] = next[end];
       const typing = document.activeElement === input && input.value !== "" && input.value !== old;
       if (!typing) input.value = this.shownName(end);
-      this.clears[end].hidden = !input.value;
+      this.syncClear(end);
     }
     this.swapBtn.disabled = city === undefined || dest === undefined;
     this.inputs.to.placeholder = city !== undefined && dest === undefined ? "Where to?" : "Destination city";
@@ -702,6 +739,7 @@ export class Panel {
     } else if (s.dest !== undefined) this.actions.set({ dest: undefined, legs: [] });
     else this.pendingTo = undefined;
     this.inputs[end].focus();
+    this.syncClear(end);
     this.refresh(end);
   }
 
